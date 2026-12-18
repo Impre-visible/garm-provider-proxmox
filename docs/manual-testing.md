@@ -25,7 +25,9 @@ bash -c "$(curl -fsSL https://raw.githubusercontent.com/Impre-visible/garm-provi
 
 It asks for the node, the template VMID, the runner VMID range, the storages,
 the bridge and the pool, refuses to run if another guest uses those VMIDs,
-then prints PASS or FAIL for each check. It pauses after the first VM is
+then prints PASS or FAIL for each check. It needs about 600 MB of RAM for a
+few seconds while compiling, then runs test VMs of 1 GB each, up to 3 at
+once. It pauses after the first VM is
 created so you can watch cloud-init in its console. Everything it creates
 lives in `/root/garm-provider-proxmox-test`, and this command removes all of
 it (VMs, template, token, user, roles, pool and files):
@@ -137,8 +139,8 @@ method = "iso"
 storage = "$ISO_STORAGE"
 
 [flavors.small]
-cores = 2
-memory_mb = 2048
+cores = 1
+memory_mb = 1024
 disk_gb = 10
 EOF
 ```

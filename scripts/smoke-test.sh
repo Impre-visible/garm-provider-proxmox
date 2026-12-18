@@ -12,6 +12,10 @@
 # an API token, runs every provider command the way GARM does, and checks the
 # result in Proxmox. GARM itself is not needed.
 #
+# Resources: about 600 MB of RAM for a few seconds while compiling, then test
+# VMs of 1 GB each (up to 3 at once, for about a minute). On disk, about
+# 600 MB in /root/garm-provider-proxmox-test, plus the template and VM disks.
+#
 # Remove everything it created with:
 #
 #   bash /root/garm-provider-proxmox-test/src/scripts/smoke-test.sh cleanup
@@ -251,7 +255,8 @@ build() {
 		cd "$WORK/src"
 		export CGO_ENABLED=0 GOTOOLCHAIN=local GOPATH=$WORK/gopath GOCACHE=$WORK/gocache
 		"$WORK/go/bin/go" mod download
-		"$WORK/go/bin/go" build -o "$WORK/garm-provider-proxmox" .
+		# -p 2 keeps the compiler under about 600 MB of RAM.
+		"$WORK/go/bin/go" build -p 2 -o "$WORK/garm-provider-proxmox" .
 	)
 	pass "built $("$WORK/garm-provider-proxmox" version) from $ref"
 }
@@ -285,9 +290,10 @@ bridge = "$BRIDGE"
 method = "iso"
 storage = "$ISO_STORAGE"
 
+# Small VMs: the test runs up to 3 of them at once.
 [flavors.small]
-cores = 2
-memory_mb = 2048
+cores = 1
+memory_mb = 1024
 disk_gb = 10
 EOF
 	chmod 600 "$WORK/config.toml"
