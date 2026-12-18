@@ -185,7 +185,7 @@ func (s *Server) Requests() []string {
 
 var (
 	reVM      = regexp.MustCompile(`^/nodes/([^/]+)/qemu/(\d+)(/.*)?$`)
-	reStorage = regexp.MustCompile(`^/nodes/([^/]+)/storage/([^/]+)/(upload|content/(.+))$`)
+	reStorage = regexp.MustCompile(`^/nodes/([^/]+)/storage/([^/]+)/(upload|content|content/(.+))$`)
 	reTask    = regexp.MustCompile(`^/nodes/([^/]+)/tasks/([^/]+)/status$`)
 )
 
@@ -523,6 +523,19 @@ func (s *Server) storage(w http.ResponseWriter, r *http.Request, node, storage, 
 		}
 		s.volumes[storage+":iso/"+filename] = data
 		s.newTask(w, node, "imgcopy", "", "")
+	case op == "content" && r.Method == http.MethodGet:
+		out := []map[string]any{}
+		volids := make([]string, 0, len(s.volumes))
+		for volid := range s.volumes {
+			volids = append(volids, volid)
+		}
+		sort.Strings(volids)
+		for _, volid := range volids {
+			if strings.HasPrefix(volid, storage+":") {
+				out = append(out, map[string]any{"volid": volid, "content": "iso", "size": len(s.volumes[volid])})
+			}
+		}
+		writeData(w, out)
 	case strings.HasPrefix(op, "content/") && r.Method == http.MethodDelete:
 		if _, ok := s.volumes[volid]; !ok {
 			writeErr(w, http.StatusInternalServerError, fmt.Sprintf("volume '%s' does not exist", volid))

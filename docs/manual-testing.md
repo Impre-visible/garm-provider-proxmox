@@ -14,6 +14,28 @@ Without GARM, the runner cannot register with GitHub: the example payload
 points at a closed local port. Everything else (clone, tags, cloud-init,
 start, stop, delete) runs for real.
 
+## The quick way: one command
+
+`scripts/smoke-test.sh` does everything below for you and checks each
+result. Run it in the shell of a Proxmox VE node, as root:
+
+```bash
+bash -c "$(curl -fsSL https://raw.githubusercontent.com/Impre-visible/garm-provider-proxmox/HEAD/scripts/smoke-test.sh)"
+```
+
+It asks for the node, the template VMID, the runner VMID range, the storages,
+the bridge and the pool, refuses to run if another guest uses those VMIDs,
+then prints PASS or FAIL for each check. It pauses after the first VM is
+created so you can watch cloud-init in its console. Everything it creates
+lives in `/root/garm-provider-proxmox-test`, and this command removes all of
+it (VMs, template, token, user, roles, pool and files):
+
+```bash
+bash /root/garm-provider-proxmox-test/src/scripts/smoke-test.sh cleanup
+```
+
+The rest of this page does the same thing by hand.
+
 ## 1. Choose your values
 
 Run the commands of steps 2 to 5 in the shell of a Proxmox node, as root.
