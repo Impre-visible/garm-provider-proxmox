@@ -8,34 +8,30 @@
 #
 #   bash -c "$(curl -fsSL https://raw.githubusercontent.com/Impre-visible/garm-provider-proxmox/HEAD/scripts/smoke-test.sh)"
 #
-# It builds the provider from source, creates a template, a pool, a user and
-# an API token, runs every provider command the way GARM does, and checks the
-# result in Proxmox. GARM itself is not needed.
+# It builds the provider from source, runs "garm-provider-proxmox init" (which
+# asks its questions and creates the pool, roles, user, token, storage and
+# template), runs init a second time to check that it changes nothing, then
+# runs every provider command the way GARM does and checks the result in
+# Proxmox. GARM itself is not needed. The configuration and the token secret
+# stay in /root/garm-provider-proxmox-test, not in /etc/garm.
 #
-# Resources: about 600 MB of RAM for a few seconds while compiling, then test
-# VMs of 1 GB each (up to 3 at once, for about a minute). On disk, about
-# 600 MB in /root/garm-provider-proxmox-test, plus the template and VM disks.
+# Resources: about 600 MB of RAM for a few seconds while compiling, a 2 GB
+# VM for about 5 minutes while init builds the template, then test VMs of
+# 1 GB each (up to 3 at once, for about a minute). On disk, about 600 MB in
+# /root/garm-provider-proxmox-test, plus the template and VM disks.
 #
 # Remove everything it created with:
 #
 #   bash /root/garm-provider-proxmox-test/src/scripts/smoke-test.sh cleanup
 #
-# Settings can be given as environment variables to skip the questions:
-# NODE, TEMPLATE_VMID, VMID_MIN, VMID_MAX, DISK_STORAGE, ISO_STORAGE, BRIDGE,
-# POOL. GPP_REF selects the branch or tag to build (default: the default
-# branch).
-
-# shellcheck disable=SC2153 # NODE and POOL are set by ask().
+# GPP_REF selects the branch to build (default: the default branch).
+# GPP_INIT_ARGS adds flags to init, for example "--vmid-range 7000-7099";
+# without a terminal, init runs with --yes and needs at least --vmid-range.
 
 set -euo pipefail
 
 REPO=Impre-visible/garm-provider-proxmox
 WORK=/root/garm-provider-proxmox-test
-API_URL=${GPP_API_URL:-https://localhost:8006}
-PVE_USER=garm@pve
-TOKEN_NAME=smoke-test
-TEMPLATE_NAME=garm-debian-13
-IMAGE_URL=https://cloud.debian.org/images/cloud/trixie/latest/debian-13-genericcloud-amd64.qcow2
 POOL_ID=00000000-0000-0000-0000-000000000000
 ROLES=(GarmProvider GarmDiskStorage GarmCloudInitStorage)
 
@@ -47,14 +43,6 @@ pass() { printf '    %sPASS%s %s\n' "$G" "$N" "$*"; }
 fail() { printf '    %sFAIL%s %s\n' "$R" "$N" "$*"; FAILS=$((FAILS + 1)); }
 warn() { printf '    %sWARN%s %s\n' "$Y" "$N" "$*"; }
 die() { printf '%sError:%s %s\n' "$R" "$N" "$*" >&2; exit 1; }
-
-# ask VAR QUESTION DEFAULT: keeps $VAR if set, else asks (or takes DEFAULT).
-ask() {
-	local var=$1 question=$2 default=$3 answer=''
-	[[ -n ${!var:-} ]] && return
-	if [[ -t 0 ]]; then read -rp "$question [$default]: " answer; fi
-	printf -v "$var" '%s' "${answer:-$default}"
-}
 confirm() {
 	local answer=''
 	[[ -t 0 ]] || return 1
@@ -63,10 +51,10 @@ confirm() {
 }
 
 # JSON helpers (Perl and JSON::PP are part of every Proxmox VE install).
-# json_has KEY VALUE: stdin is a JSON array; succeeds if an item has KEY=VALUE.
-json_has() { K=$1 V=$2 perl -MJSON::PP -0777 -ne 'exit !(grep { ($_->{$ENV{K}} // "") eq $ENV{V} } @{decode_json($_)})'; }
 # json_get KEY: stdin is a JSON object; prints its KEY.
 json_get() { K=$1 perl -MJSON::PP -0777 -ne 'my $d = eval { decode_json($_) }; print ref $d eq "HASH" ? ($d->{$ENV{K}} // "") : ""'; }
+# json_list KEY: stdin is a JSON array; prints KEY of each item.
+json_list() { K=$1 perl -MJSON::PP -0777 -ne 'print(($_->{$ENV{K}} // ""), "\n") for @{decode_json($_)}'; }
 # guests: one line per guest: vmid|name|node|status|template|pool|tags.
 guests() {
 	pvesh get /cluster/resources --type vm --output-format json |
@@ -90,17 +78,18 @@ find_vm() {
 guest_by_vmid() { guests | awk -F'|' -v id="$1" '$1 == id'; }
 vm_status() { pvesh get "/nodes/$1/qemu/$2/status/current" --output-format json | json_get status; }
 vm_config() { pvesh get "/nodes/$1/qemu/$2/config" --output-format json; }
-iso_exists() { pvesh get "/nodes/$1/storage/$ISO_STORAGE/content" --content iso --output-format json | json_has volid "$ISO_STORAGE:iso/$2"; }
-
-created() { grep -qx "$1" "$WORK/created" 2>/dev/null; }
-mark_created() { created "$1" || echo "$1" >>"$WORK/created"; }
-
-save_settings() {
-	local v
-	for v in NODE TEMPLATE_VMID VMID_MIN VMID_MAX DISK_STORAGE ISO_STORAGE BRIDGE POOL CONTROLLER_ID; do
-		printf '%s=%q\n' "$v" "${!v}"
-	done >"$WORK/settings.env"
+# listed PATH KEY VALUE: whether the API list at PATH has an item with KEY=VALUE.
+listed() { grep -qxF "$3" <<<"$(pvesh get "$1" --output-format json | json_list "$2")"; }
+iso_exists() { grep -qxF "$ISO_STORAGE:iso/$2" <<<"$(pvesh get "/nodes/$1/storage/$ISO_STORAGE/content" --content iso --output-format json | json_list volid)"; }
+# toml_get SECTION KEY: a value of the provider config written by init.
+toml_get() {
+	awk -v s="[$1]" -v k="$2" '
+		/^\[/ { in_s = ($0 == s); next }
+		in_s && $1 == k && $2 == "=" { v = substr($0, index($0, "=") + 1); gsub(/^ +| +$|"/, "", v); print v; exit }
+	' "$WORK/config.toml"
 }
+# existed KIND ID: whether ID was there before the first test run.
+existed() { grep -qxF "$2" "$WORK/before/$1" 2>/dev/null; }
 
 # provider COMMAND [INSTANCE] [STDIN FILE]: runs the provider like GARM does.
 # Sets OUT (stdout) and RC (exit code). Logs go to $WORK/provider.log.
@@ -113,140 +102,37 @@ provider() {
 	set -e
 }
 fault() { json_get provider_fault <<<"$OUT" | base64 -d 2>/dev/null || true; }
-bootstrap() { sed "s/garm-test-1/$1/; s/\"image\": \"default\"/\"image\": \"${2:-default}\"/" "$WORK/src/examples/bootstrap-instance.json" >"$WORK/$1.json"; }
+bootstrap() {
+	sed "s/garm-test-1/$1/; s/\"image\": \"default\"/\"image\": \"${2:-default}\"/; s/\"flavor\": \"small\"/\"flavor\": \"smoke\"/" \
+		"$WORK/src/examples/bootstrap-instance.json" >"$WORK/$1.json"
+}
 
 preflight() {
 	[[ $EUID -eq 0 ]] || die "run this script as root"
 	command -v pveversion >/dev/null || die "this is not a Proxmox VE node"
-	PVE_MAJOR=$(pveversion | sed -n 's#^pve-manager/\([0-9]*\)\..*#\1#p')
-	[[ $PVE_MAJOR == 8 || $PVE_MAJOR == 9 ]] || die "Proxmox VE 8 or 9 is required (found $(pveversion))"
+	if [[ -f $WORK/settings.env ]] && grep -q '^TEMPLATE_VMID=' "$WORK/settings.env"; then
+		die "the test of the previous version is still in place: run 'bash $WORK/src/scripts/smoke-test.sh cleanup' first"
+	fi
 	mkdir -p "$WORK"
 	chmod 700 "$WORK"
-	if [[ -f $WORK/settings.env ]]; then
-		# shellcheck source=/dev/null
-		source "$WORK/settings.env"
-	fi
-}
-
-settings() {
-	step "Settings"
-	ask NODE "Node that runs the test VMs" "$(hostname)"
-	ask TEMPLATE_VMID "VMID of the test template" 7099
-	ask VMID_MIN "First VMID for runners" 7000
-	ask VMID_MAX "Last VMID for runners" 7098
-	ask DISK_STORAGE "Storage for the template disk and linked clones" local-lvm
-	ask ISO_STORAGE "Storage for cloud-init ISOs (content: ISO image)" local
-	ask BRIDGE "Bridge with DHCP for the runners" vmbr0
-	ask POOL "Proxmox pool for the runners" garm-runners
-	CONTROLLER_ID=${CONTROLLER_ID:-$(cat /proc/sys/kernel/random/uuid)}
-	for v in TEMPLATE_VMID VMID_MIN VMID_MAX; do
-		[[ ${!v} =~ ^[0-9]+$ ]] || die "$v must be a number"
-	done
-	((VMID_MIN >= 100 && VMID_MIN <= VMID_MAX)) || die "invalid VMID range $VMID_MIN-$VMID_MAX"
-	((TEMPLATE_VMID < VMID_MIN || TEMPLATE_VMID > VMID_MAX)) || die "the template VMID must be outside the runner range"
-	cat <<EOF
-    node=$NODE template=$TEMPLATE_VMID runners=$VMID_MIN-$VMID_MAX
-    disk storage=$DISK_STORAGE iso storage=$ISO_STORAGE bridge=$BRIDGE pool=$POOL
-EOF
-	save_settings
-}
-
-checks() {
-	step "Safety checks"
-	pvesh get /nodes --output-format json | json_has node "$NODE" || die "node $NODE not found"
-	pass "node $NODE exists (Proxmox VE $PVE_MAJOR)"
-	pvesh get /storage --output-format json | json_has storage "$DISK_STORAGE" || die "storage $DISK_STORAGE not found"
-	local content
-	content=$(pvesh get "/storage/$ISO_STORAGE" --output-format json | json_get content) ||
-		die "storage $ISO_STORAGE not found"
-	[[ ,$content, == *,iso,* ]] || die "storage $ISO_STORAGE does not accept ISO images (content: $content)"
-	pass "storages $DISK_STORAGE and $ISO_STORAGE are usable"
-	if [[ $NODE == "$(hostname)" ]]; then
-		ip link show "$BRIDGE" >/dev/null 2>&1 || die "bridge $BRIDGE not found on this node"
-		pass "bridge $BRIDGE exists"
-	fi
-
-	local busy
-	busy=$(guests | awk -F'|' -v a="$VMID_MIN" -v b="$VMID_MAX" -v c="$CONTROLLER_ID" \
-		'$1 >= a && $1 <= b && index($7, "garm-ctrl-" c) == 0 { print $1 " (" $2 ")" }') ||
-		die "could not list the guests"
-	[[ -z $busy ]] || die "these guests use VMIDs of the runner range, choose another range: $busy"
-	pass "no other guest in $VMID_MIN-$VMID_MAX"
-
-	local tmpl
-	tmpl=$(guest_by_vmid "$TEMPLATE_VMID")
-	if [[ -n $tmpl ]]; then
-		IFS='|' read -r _ name _ _ is_template _ <<<"$tmpl"
-		[[ $name == "$TEMPLATE_NAME" && $is_template == 1 ]] ||
-			die "VMID $TEMPLATE_VMID is already used by the guest \"$name\": choose another template VMID"
-		pass "template $TEMPLATE_VMID already exists"
+	if [[ -f $WORK/controller-id ]]; then
+		CONTROLLER_ID=$(<"$WORK/controller-id")
 	else
-		pass "VMID $TEMPLATE_VMID is free for the template"
+		CONTROLLER_ID=$(cat /proc/sys/kernel/random/uuid)
+		echo "$CONTROLLER_ID" >"$WORK/controller-id"
 	fi
 }
 
-create_template() {
-	step "Template"
-	if [[ -n $(guest_by_vmid "$TEMPLATE_VMID") ]]; then
-		info "reusing template $TEMPLATE_VMID"
-		return
-	fi
-	local image=$WORK/debian-13-genericcloud-amd64.qcow2
-	info "downloading the Debian 13 cloud image"
-	wget -q -O "$image" "$IMAGE_URL"
-	qm create "$TEMPLATE_VMID" --name "$TEMPLATE_NAME" --ostype l26 --cpu x86-64-v2-AES \
-		--cores 2 --memory 2048 --net0 "virtio,bridge=$BRIDGE" --scsihw virtio-scsi-single \
-		--serial0 socket --vga serial0 >/dev/null
-	mark_created template
-	qm set "$TEMPLATE_VMID" --boot order=scsi0 \
-		--scsi0 "$DISK_STORAGE:0,import-from=$image,discard=on" >/dev/null
-	qm template "$TEMPLATE_VMID" >/dev/null
-	rm -f "$image"
-	pass "template $TEMPLATE_VMID ($TEMPLATE_NAME) created"
-}
-
-create_access() {
-	step "Pool, roles, user and API token"
-	if ! pvesh get /pools --output-format json | json_has poolid "$POOL"; then
-		pveum pool add "$POOL" --comment "GARM Proxmox Provider runners"
-		mark_created pool
-	fi
-	local agent_priv=VM.GuestAgent.Audit
-	[[ $PVE_MAJOR == 8 ]] && agent_priv=VM.Monitor
-	local -A privs=(
-		[GarmProvider]="VM.Allocate,VM.Audit,VM.Config.CDROM,VM.Config.CPU,VM.Config.Cloudinit,VM.Config.Disk,VM.Config.Memory,VM.Config.Network,VM.Config.Options,VM.PowerMgmt,$agent_priv"
-		[GarmDiskStorage]="Datastore.AllocateSpace,Datastore.Audit"
-		[GarmCloudInitStorage]="Datastore.Allocate,Datastore.AllocateTemplate,Datastore.Audit"
-	)
-	local role
-	for role in "${ROLES[@]}"; do
-		if ! pvesh get /access/roles --output-format json | json_has roleid "$role"; then
-			pveum role add "$role" --privs "${privs[$role]}"
-			mark_created "role:$role"
-		elif created "role:$role"; then
-			pveum role modify "$role" --privs "${privs[$role]}"
-		else
-			warn "role $role already exists and is used as is"
-		fi
-	done
-	if ! pvesh get /access/users --output-format json | json_has userid "$PVE_USER"; then
-		pveum user add "$PVE_USER" --comment "GARM Proxmox Provider"
-		mark_created user
-	fi
-	pveum acl modify "/pool/$POOL" --users "$PVE_USER" --roles GarmProvider
-	pveum acl modify "/vms/$TEMPLATE_VMID" --users "$PVE_USER" --roles PVETemplateUser
-	pveum acl modify "/storage/$DISK_STORAGE" --users "$PVE_USER" --roles GarmDiskStorage
-	pveum acl modify "/storage/$ISO_STORAGE" --users "$PVE_USER" --roles GarmCloudInitStorage
-	pveum acl modify "/sdn/zones/localnetwork/$BRIDGE" --users "$PVE_USER" --roles PVESDNUser
-	# The secret is only shown at creation: create a fresh token every run.
-	pveum user token remove "$PVE_USER" "$TOKEN_NAME" >/dev/null 2>&1 || true
-	(
-		umask 077
-		pveum user token add "$PVE_USER" "$TOKEN_NAME" --privsep 0 --comment "garm-provider-proxmox smoke test" --output-format json |
-			json_get value >"$WORK/token-secret"
-	)
-	[[ -s $WORK/token-secret ]] || die "could not create the API token"
-	pass "user $PVE_USER, token $TOKEN_NAME and permissions ready (secret in $WORK/token-secret)"
+# snapshot records what exists before the first run, so that cleanup only
+# removes what the test created.
+snapshot() {
+	[[ -d $WORK/before ]] && return
+	mkdir -p "$WORK/before"
+	pvesh get /pools --output-format json | json_list poolid >"$WORK/before/pools"
+	pvesh get /access/roles --output-format json | json_list roleid >"$WORK/before/roles"
+	pvesh get /access/users --output-format json | json_list userid >"$WORK/before/users"
+	pvesh get /storage --output-format json | json_list storage >"$WORK/before/storages"
+	guests | cut -d'|' -f1 >"$WORK/before/guests"
 }
 
 build() {
@@ -275,44 +161,71 @@ build() {
 	pass "built $("$WORK/garm-provider-proxmox" version) from $ref"
 }
 
-write_config() {
-	step "Provider configuration"
-	local tls='ca_cert_file = "/etc/pve/pve-root-ca.pem"' code
-	code=$(curl -s -o /dev/null -w '%{http_code}' --cacert /etc/pve/pve-root-ca.pem "$API_URL/api2/json/version" || true)
-	if [[ $code != 401 && $code != 200 ]]; then
-		warn "the API certificate is not signed by the Proxmox CA for localhost: TLS verification is off for this test"
-		tls='insecure_skip_verify = true'
+# run_init [FLAGS...]: runs init with the test file paths.
+run_init() {
+	local args=(--config "$WORK/config.toml" --token-secret-file "$WORK/token-secret"
+		--ca-cert-out "$WORK/pve-root-ca.pem" --provider-executable "$WORK/garm-provider-proxmox")
+	# shellcheck disable=SC2206 # GPP_INIT_ARGS holds several flags on purpose.
+	args+=(${GPP_INIT_ARGS:-} "$@")
+	[[ -t 0 ]] || args+=(--yes)
+	"$WORK/garm-provider-proxmox" init "${args[@]}"
+}
+
+test_init() {
+	step "garm-provider-proxmox init"
+	info "init asks its questions below; Enter keeps the default in brackets."
+	if ! run_init; then
+		die "init failed (see the message above). Remove what it created with: bash $WORK/src/scripts/smoke-test.sh cleanup"
 	fi
-	cat >"$WORK/config.toml" <<EOF
-log_level = "debug"
+	pass "init finished"
 
-[proxmox]
-api_url = "$API_URL"
-token_id = "$PVE_USER!$TOKEN_NAME"
-token_secret_file = "$WORK/token-secret"
-$tls
+	TEMPLATE=$(toml_get vm template)
+	VMID_MIN=$(toml_get vm vmid_min)
+	VMID_MAX=$(toml_get vm vmid_max)
+	POOL=$(toml_get vm pool)
+	ISO_STORAGE=$(toml_get cloud_init storage)
+	# The name and the template flag are read from the VM config: in
+	# /cluster/resources they change about 10 seconds later.
+	local config vmid node tags count=0
+	while IFS='|' read -r vmid _ node _ _ _ tags; do
+		[[ ";$tags;" == *";garm-template;"* ]] || continue
+		config=$(vm_config "$node" "$vmid")
+		[[ $(json_get name <<<"$config") == "$TEMPLATE" ]] || continue
+		count=$((count + 1))
+		if [[ $(json_get template <<<"$config") == 1 ]]; then pass "template $TEMPLATE (VMID $vmid) on $node"; else fail "VM $vmid ($TEMPLATE) is not a template"; fi
+		if ((vmid >= VMID_MIN && vmid <= VMID_MAX)); then pass "template VMID in the range $VMID_MIN-$VMID_MAX"; else fail "template VMID $vmid outside the range"; fi
+		if [[ $config != *'"ide2"'* ]]; then pass "setup ISO detached"; else fail "the setup ISO is still attached"; fi
+	done < <(guests)
+	((count > 0)) || fail "no template named $TEMPLATE"
+	if [[ $(stat -c %a "$WORK/token-secret") == 600 ]]; then pass "token secret file is private (600)"; else fail "token secret file mode $(stat -c %a "$WORK/token-secret")"; fi
+	if ! grep -qF "$(<"$WORK/token-secret")" "$WORK/config.toml"; then pass "the config file holds no secret"; else fail "the config file holds the token secret"; fi
+	if grep -q '^garm-init-' <<<"$(pvesh get /access/users/root@pam/token --output-format json | json_list tokenid)"; then
+		fail "a temporary root token of init is left"
+	else
+		pass "the temporary root token of init is gone"
+	fi
 
-[vm]
-nodes = ["$NODE"]
-template = "$TEMPLATE_NAME"
-vmid_min = $VMID_MIN
-vmid_max = $VMID_MAX
-pool = "$POOL"
-bridge = "$BRIDGE"
+	step "garm-provider-proxmox init, second run"
+	local secret before out
+	secret=$(sha256sum "$WORK/token-secret")
+	before=$(guests | cut -d'|' -f1 | sort)
+	if out=$(run_init --yes 2>&1); then pass "second run succeeded"; else fail "second run failed: $out"; fi
+	if [[ $out != *created* && $out != *granted* && $out != *updated* ]]; then pass "nothing was created or changed"; else fail "the second run changed something: $(grep -E 'created|granted|updated' <<<"$out" | tr -s ' ')"; fi
+	if [[ $(sha256sum "$WORK/token-secret") == "$secret" ]]; then pass "the token was kept"; else fail "the token was replaced"; fi
+	if [[ $(guests | cut -d'|' -f1 | sort) == "$before" ]]; then pass "no VM was added or removed"; else fail "the VM list changed"; fi
 
-[cloud_init]
-method = "iso"
-storage = "$ISO_STORAGE"
+	# Small VMs and verbose logs for the test. init keeps both when it runs
+	# again, so the flavor is only added once.
+	sed -i 's/^log_level = .*/log_level = "debug"/' "$WORK/config.toml"
+	grep -qxF '[flavors.smoke]' "$WORK/config.toml" || cat >>"$WORK/config.toml" <<EOF
 
-# Small VMs: the test runs up to 3 of them at once.
-[flavors.small]
+# Added by the smoke test: small VMs, up to 3 run at once.
+[flavors.smoke]
 cores = 1
 memory_mb = 1024
 disk_gb = 10
 EOF
-	chmod 600 "$WORK/config.toml"
 	: >"$WORK/provider.log"
-	pass "written to $WORK/config.toml"
 }
 
 test_lifecycle() {
@@ -400,31 +313,48 @@ test_errors() {
 
 cleanup() {
 	step "Cleanup"
-	[[ -f $WORK/settings.env ]] || die "nothing to clean up in $WORK"
-	if [[ -x $WORK/garm-provider-proxmox && -f $WORK/config.toml ]]; then
-		provider RemoveAllInstances
-		if [[ $RC -eq 0 ]]; then pass "runner VMs removed"; else warn "RemoveAllInstances failed (exit $RC), see $WORK/provider.log"; fi
+	[[ -d $WORK/before ]] || die "nothing to clean up in $WORK"
+	local pool=garm-runners user=garm@pve storage=garm-cloudinit
+	if [[ -f $WORK/config.toml ]]; then
+		pool=$(toml_get vm pool)
+		user=$(toml_get proxmox token_id)
+		user=${user%%!*}
+		storage=$(toml_get cloud_init storage)
+		if [[ -x $WORK/garm-provider-proxmox ]]; then
+			provider RemoveAllInstances
+			if [[ $RC -eq 0 ]]; then pass "runner VMs removed"; else warn "RemoveAllInstances failed (exit $RC), see $WORK/provider.log"; fi
+		fi
 	fi
-	pveum user token remove "$PVE_USER" "$TOKEN_NAME" >/dev/null 2>&1 || true
-	if created user; then
-		pveum user delete "$PVE_USER" && pass "user $PVE_USER and its permissions removed"
-	else
-		warn "user $PVE_USER existed before the test: its permissions were left in place"
+	local vmid name node tags
+	while IFS='|' read -r vmid name node _ _ _ tags; do
+		[[ ";$tags;" == *";garm-template;"* ]] || continue
+		existed guests "$vmid" && continue
+		if [[ $(vm_status "$node" "$vmid") == running ]]; then
+			pvesh create "/nodes/$node/qemu/$vmid/status/stop" >/dev/null 2>&1 || true
+		fi
+		if pvesh delete "/nodes/$node/qemu/$vmid" --purge 1 >/dev/null 2>&1; then
+			pass "template $name (VMID $vmid) removed"
+		else
+			warn "could not remove VM $vmid ($name)"
+		fi
+	done < <(guests)
+	if ! existed users "$user" && listed /access/users userid "$user"; then
+		pveum user delete "$user" && pass "user $user, its token and its permissions removed"
 	fi
 	local role
 	for role in "${ROLES[@]}"; do
-		if created "role:$role"; then pveum role delete "$role" && pass "role $role removed"; fi
-	done
-	if created template; then
-		local tmpl name is_template
-		tmpl=$(guest_by_vmid "$TEMPLATE_VMID")
-		IFS='|' read -r _ name _ _ is_template _ <<<"$tmpl"
-		if [[ $name == "$TEMPLATE_NAME" && $is_template == 1 ]]; then
-			qm destroy "$TEMPLATE_VMID" --purge >/dev/null && pass "template $TEMPLATE_VMID removed"
+		if ! existed roles "$role" && listed /access/roles roleid "$role"; then
+			pveum role delete "$role" && pass "role $role removed"
 		fi
+	done
+	if ! existed storages "$storage" && listed /storage storage "$storage"; then
+		local path
+		path=$(pvesh get "/storage/$storage" --output-format json | json_get path || true)
+		pvesm remove "$storage" && pass "storage $storage removed"
+		if [[ $path == /var/lib/vz/garm-* && -d $path ]]; then rm -rf "$path" && pass "$path removed"; fi
 	fi
-	if created pool; then
-		if pveum pool delete "$POOL" 2>/dev/null; then pass "pool $POOL removed"; else warn "pool $POOL is not empty, left in place"; fi
+	if ! existed pools "$pool" && listed /pools poolid "$pool"; then
+		if pveum pool delete "$pool" 2>/dev/null; then pass "pool $pool removed"; else warn "pool $pool is not empty, left in place"; fi
 	fi
 	rm -rf "$WORK"
 	pass "$WORK removed"
@@ -436,13 +366,9 @@ main() {
 		cleanup
 		return
 	fi
-	settings
-	checks
-	confirm "Create the test template, user and VMs with these settings?" || [[ ! -t 0 ]] || die "cancelled"
-	create_template
-	create_access
+	snapshot
 	build
-	write_config
+	test_init
 	test_lifecycle || true
 	test_parallel
 	test_errors
@@ -453,7 +379,7 @@ main() {
 	else
 		printf '    %s%d check(s) failed.%s Provider logs (no secrets): %s\n' "$R" "$FAILS" "$N" "$WORK/provider.log"
 	fi
-	if confirm "Remove the test template, user, roles and files now?"; then
+	if confirm "Remove the template, user, roles, storage and files created by the test now?"; then
 		cleanup
 	else
 		info "Remove them later with: bash $WORK/src/scripts/smoke-test.sh cleanup"

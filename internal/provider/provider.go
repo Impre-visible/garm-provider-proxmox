@@ -140,6 +140,7 @@ func New(o Options) (*Provider, error) {
 			TokenSecret:        cfg.Proxmox.TokenSecret,
 			InsecureSkipVerify: cfg.Proxmox.InsecureSkipVerify,
 			CACertFile:         cfg.Proxmox.CACertFile,
+			TLSFingerprint:     cfg.Proxmox.TLSFingerprint,
 			Timeout:            cfg.RequestTimeout(),
 			UserAgent:          version.UserAgent(),
 			Logger:             o.Logger,

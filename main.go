@@ -29,6 +29,7 @@ import (
 	"github.com/Impre-visible/garm-provider-proxmox/internal/config"
 	"github.com/Impre-visible/garm-provider-proxmox/internal/logging"
 	"github.com/Impre-visible/garm-provider-proxmox/internal/provider"
+	"github.com/Impre-visible/garm-provider-proxmox/internal/setup"
 	"github.com/Impre-visible/garm-provider-proxmox/internal/version"
 )
 
@@ -38,6 +39,8 @@ GARM runs this program and passes the operation in GARM_COMMAND.
 
 Usage:
   garm-provider-proxmox            run the operation named by GARM_COMMAND
+  garm-provider-proxmox init       prepare Proxmox VE and write the config
+                                   ("init --help" lists its flags)
   garm-provider-proxmox version    print the version
   garm-provider-proxmox help       print this help
 `
@@ -55,6 +58,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 		case "help", "--help", "-h":
 			fmt.Fprint(stdout, usage)
 			return 0
+		case "init":
+			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+			defer stop()
+			return setup.Main(ctx, args[1:], os.Stdin, stdout, stderr)
 		default:
 			fmt.Fprintf(stderr, "unknown command %q\n\n%s", args[0], usage)
 			return 2

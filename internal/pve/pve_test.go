@@ -218,3 +218,41 @@ func TestGuestsBeforeStatsArePublished(t *testing.T) {
 		t.Fatalf("Status() of a missing VM: %v", err)
 	}
 }
+
+// init renames its template and converts it just before it ends. Guests
+// reads templates tagged garm-template from their config, so a run that
+// follows within seconds sees the template, not a stopped "-build" VM.
+func TestGuestsSeeFreshTemplates(t *testing.T) {
+	srv := pvefake.New(tokenID, tokenSecret, "pve1")
+	defer srv.Close()
+	srv.AddVM(pvefake.VM{VMID: 7099, Node: "pve1", Config: map[string]string{"name": "garm-debian-13-build", "tags": pve.TemplateTag}})
+	srv.AddVM(pvefake.VM{VMID: 7098, Node: "pve1", Config: map[string]string{"name": "other-build"}})
+	c := newClient(t, srv, tokenSecret)
+	ctx := context.Background()
+	srv.PublishStats()
+	for _, id := range []int{7099, 7098} {
+		if err := c.SetConfig(ctx, "pve1", id, map[string]string{"name": "renamed"}, nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.ConvertToTemplate(ctx, "pve1", id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	guests, err := c.Guests(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, g := range guests {
+		switch g.VMID {
+		case 7099:
+			if g.Name != "renamed" || !g.Template {
+				t.Fatalf("tagged template read from the stale listing: %+v", g)
+			}
+		case 7098:
+			// Untagged VMs keep the listing's values: no extra request.
+			if g.Name != "other-build" || g.Template {
+				t.Fatalf("untagged VM: %+v", g)
+			}
+		}
+	}
+}

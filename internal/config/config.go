@@ -6,6 +6,8 @@
 package config
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/url"
@@ -90,6 +92,10 @@ type Proxmox struct {
 	// CACertFile is a PEM file with the CA that signed the Proxmox
 	// certificate.
 	CACertFile string `toml:"ca_cert_file" json:"ca_cert_file,omitempty" jsonschema:"description=PEM file with the CA that signed the Proxmox API certificate."`
+	// TLSFingerprint pins the SHA-256 fingerprint of the Proxmox API
+	// certificate, as shown in the node's Certificates panel. The
+	// certificate is then accepted whoever signed it.
+	TLSFingerprint string `toml:"tls_fingerprint" json:"tls_fingerprint,omitempty" jsonschema:"description=SHA-256 fingerprint of the Proxmox API certificate (hex with or without colons). Replaces CA verification."`
 	// RequestTimeoutSeconds bounds a single API request.
 	RequestTimeoutSeconds int `toml:"request_timeout_seconds" json:"request_timeout_seconds,omitempty" jsonschema:"minimum=1,description=Timeout of a single API request in seconds (default 60)."`
 }
@@ -254,8 +260,19 @@ func (c *Config) Validate() error {
 	case p.TokenSecret != "" && p.TokenSecretFile != "":
 		add("proxmox.token_secret and proxmox.token_secret_file are mutually exclusive")
 	}
-	if p.InsecureSkipVerify && p.CACertFile != "" {
-		add("proxmox.insecure_skip_verify and proxmox.ca_cert_file are mutually exclusive")
+	tlsModes := 0
+	for _, set := range []bool{p.InsecureSkipVerify, p.CACertFile != "", p.TLSFingerprint != ""} {
+		if set {
+			tlsModes++
+		}
+	}
+	if tlsModes > 1 {
+		add("proxmox.insecure_skip_verify, proxmox.ca_cert_file and proxmox.tls_fingerprint are mutually exclusive")
+	}
+	if p.TLSFingerprint != "" {
+		if _, err := ParseFingerprint(p.TLSFingerprint); err != nil {
+			add("proxmox.tls_fingerprint: %v", err)
+		}
 	}
 	if p.CACertFile != "" {
 		if _, err := os.Stat(p.CACertFile); err != nil {
@@ -399,6 +416,27 @@ func NormalizeAPIURL(raw string) (string, error) {
 	u.RawQuery = ""
 	u.Fragment = ""
 	return u.String(), nil
+}
+
+// ParseFingerprint parses a SHA-256 certificate fingerprint written as 64
+// hexadecimal digits, optionally separated by colons.
+func ParseFingerprint(s string) ([]byte, error) {
+	h := strings.ReplaceAll(strings.TrimSpace(s), ":", "")
+	b, err := hex.DecodeString(h)
+	if err != nil || len(b) != sha256.Size {
+		return nil, errors.New("must be a SHA-256 fingerprint: 64 hexadecimal digits, optionally separated by colons")
+	}
+	return b, nil
+}
+
+// FormatFingerprint writes a SHA-256 fingerprint like Proxmox does
+// ("AB:CD:...").
+func FormatFingerprint(b []byte) string {
+	parts := make([]string, len(b))
+	for i, c := range b {
+		parts[i] = fmt.Sprintf("%02X", c)
+	}
+	return strings.Join(parts, ":")
 }
 
 // ParseVMID parses s as a VMID. It returns false if s is not a number.

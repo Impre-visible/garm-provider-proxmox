@@ -4,6 +4,13 @@ The GARM Proxmox Provider talks to the Proxmox VE API with an API token. This
 page lists the privileges that token needs, where to grant them, and why.
 Grant nothing else: the provider never needs `root@pam`.
 
+[`garm-provider-proxmox init`](init.md) creates all of this for you. This
+page is for checking what it did, or for doing it by hand. init itself needs
+an administrator account (`root@pam`, or an API token with the
+`Administrator` role on `/`), but only while it runs: on a node it uses a
+temporary root token that it deletes at the end, and the provider never
+receives it.
+
 The examples use:
 
 | Thing                                  | Example value  |
@@ -12,7 +19,7 @@ The examples use:
 | Resource pool for the runner VMs       | `garm-runners` |
 | Template VMID                          | `7099`         |
 | Storage of the template disks          | `local-lvm`    |
-| Storage that receives cloud-init files | `local`        |
+| Storage that receives cloud-init files | `garm-cloudinit` |
 | Bridge of the runner network card      | `vmbr0`        |
 
 Replace them with your own values.
@@ -24,6 +31,10 @@ Run these in the shell of any Proxmox node, as root.
 ```bash
 # Pool that holds the runner VMs.
 pveum pool add garm-runners --comment "GARM Proxmox Provider runners"
+
+# Small directory storage for the runner cloud-init ISOs.
+mkdir -p /var/lib/vz/garm-cloudinit
+pvesm add dir garm-cloudinit --path /var/lib/vz/garm-cloudinit --content iso,import
 
 # Roles.
 pveum role add GarmProvider --privs "VM.Allocate,VM.Audit,VM.Config.CDROM,VM.Config.CPU,VM.Config.Cloudinit,VM.Config.Disk,VM.Config.Memory,VM.Config.Network,VM.Config.Options,VM.PowerMgmt,VM.GuestAgent.Audit"
@@ -38,7 +49,7 @@ pveum user token add garm@pve provider --privsep 0 --comment "garm-provider-prox
 pveum acl modify /pool/garm-runners --users garm@pve --roles GarmProvider
 pveum acl modify /vms/7099 --users garm@pve --roles PVETemplateUser
 pveum acl modify /storage/local-lvm --users garm@pve --roles GarmDiskStorage
-pveum acl modify /storage/local --users garm@pve --roles GarmCloudInitStorage
+pveum acl modify /storage/garm-cloudinit --users garm@pve --roles GarmCloudInitStorage
 pveum acl modify /sdn/zones/localnetwork/vmbr0 --users garm@pve --roles PVESDNUser
 ```
 
@@ -87,7 +98,7 @@ templates instead.
 With `clone_mode = "full"` and `vm.storage` set, grant this role on
 `vm.storage` too.
 
-### On the cloud-init storage (`/storage/local`, role `GarmCloudInitStorage`)
+### On the cloud-init storage (`/storage/garm-cloudinit`, role `GarmCloudInitStorage`)
 
 | Privilege                    | Used for                                          |
 | ---------------------------- | ------------------------------------------------- |
@@ -96,9 +107,10 @@ With `clone_mode = "full"` and `vm.storage` set, grant this role on
 | `Datastore.Audit`            | Attach an ISO of this storage to a VM.            |
 
 Proxmox only lets a user delete an ISO with `Datastore.Allocate`, which also
-allows changing the settings of that storage. To limit this, add a small
-directory storage used only for runner ISOs (content type "ISO image") and
-grant the role there instead of on `local`.
+allows changing the settings of that storage. This is why init adds a small
+directory storage used only for runner ISOs, `garm-cloudinit`, instead of
+granting this role on `local`. You can use `local` (or any storage with the
+"ISO image" content type) if you accept that.
 
 With the snippet method, the provider writes files over SSH, so it does not
 need `Datastore.AllocateTemplate` or `Datastore.Allocate`. It needs

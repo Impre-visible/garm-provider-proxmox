@@ -309,6 +309,14 @@ func TestArguments(t *testing.T) {
 	if code := run([]string{"bogus"}, &stdout, &stderr); code != 2 || stdout.Len() != 0 || !strings.Contains(stderr.String(), "Usage") {
 		t.Fatalf("bogus: code %d, stdout %q, stderr %q", code, stdout.String(), stderr.String())
 	}
+	stderr.Reset()
+	if code := run([]string{"init", "--help"}, &stdout, &stderr); code != 0 || !strings.Contains(stderr.String(), "--vmid-range") && !strings.Contains(stderr.String(), "-vmid-range") {
+		t.Fatalf("init --help: code %d, stderr %q", code, stderr.String())
+	}
+	stderr.Reset()
+	if code := run([]string{"init", "--no-such-flag"}, &stdout, &stderr); code != 2 {
+		t.Fatalf("init with a bad flag: code %d, stderr %q", code, stderr.String())
+	}
 }
 
 // The example payload used by the manual test guide must work.

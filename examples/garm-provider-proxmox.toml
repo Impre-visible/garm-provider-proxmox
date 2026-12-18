@@ -17,14 +17,16 @@ log_level = "info"
 api_url = "https://pve1.example.lan:8006"
 # API token ID (user@realm!tokenname) created by "garm-provider-proxmox init"
 # or by hand (see docs/privileges.md).
-token_id = "garm@pve!garm-provider"
+token_id = "garm@pve!provider"
 # File that contains only the token secret (a UUID). Use token_secret instead
 # to put the secret here directly.
 token_secret_file = "/etc/garm/proxmox-token-secret"
 # Proxmox uses a self-signed certificate by default. Point ca_cert_file at
-# /etc/pve/pve-root-ca.pem (copied from a node), or, as a last resort, set
-# insecure_skip_verify = true.
+# /etc/pve/pve-root-ca.pem (copied from a node), or pin the certificate with
+# tls_fingerprint (shown in node > System > Certificates), or, as a last
+# resort, set insecure_skip_verify = true. Use only one of the three.
 ca_cert_file = "/etc/garm/pve-root-ca.pem"
+# tls_fingerprint = "AB:CD:...:EF"
 # insecure_skip_verify = false
 # request_timeout_seconds = 60
 
@@ -56,8 +58,9 @@ bridge = "vmbr0"
 # "snippet": snippet files are written over SSH and attached with cicustom.
 method = "iso"
 # Storage that receives the ISO (content type "ISO image") or the snippets
-# (content type "Snippets").
-storage = "local"
+# (content type "Snippets"). init creates the directory storage
+# "garm-cloudinit" for this.
+storage = "garm-cloudinit"
 
 # Only used by the snippet method.
 # snippets_dir = "/var/lib/vz/snippets"

@@ -94,6 +94,8 @@ func TestValidationErrors(t *testing.T) {
 		"bad bridge":       {`vmid_max = 7099`, "vmid_max = 7099\nbridge = \"vmbr0; rm -rf\"", "vm.bridge"},
 		"url credentials":  {`https://pve1.example.lan:8006`, `https://root:pw@pve1:8006`, "credentials must not be part of the URL"},
 		"missing vmid max": {`vmid_max = 7099`, ``, "vmid_min and vm.vmid_max are required"},
+		"bad fingerprint":  {`[vm]`, "tls_fingerprint = \"AB:CD\"\n[vm]", "proxmox.tls_fingerprint"},
+		"two tls modes":    {`[vm]`, "tls_fingerprint = \"" + strings.Repeat("ab", 32) + "\"\ninsecure_skip_verify = true\n[vm]", "mutually exclusive"},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -106,6 +108,24 @@ func TestValidationErrors(t *testing.T) {
 				t.Fatal("the error leaks the token secret")
 			}
 		})
+	}
+}
+
+func TestFingerprint(t *testing.T) {
+	fp := strings.Repeat("0A", 32)
+	b, err := ParseFingerprint(strings.ToLower(fp))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := FormatFingerprint(b); got != strings.TrimSuffix(strings.Repeat("0A:", 32), ":") {
+		t.Fatalf("FormatFingerprint = %q", got)
+	}
+	if _, err := ParseFingerprint(FormatFingerprint(b)); err != nil {
+		t.Fatalf("colon form: %v", err)
+	}
+	doc := strings.Replace(minimal, "[vm]", "tls_fingerprint = \""+FormatFingerprint(b)+"\"\n[vm]", 1)
+	if _, err := Parse([]byte(doc)); err != nil {
+		t.Fatalf("config with tls_fingerprint: %v", err)
 	}
 }
 

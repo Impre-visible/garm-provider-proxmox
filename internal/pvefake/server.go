@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"maps"
 	"mime"
 	"mime/multipart"
@@ -31,6 +32,10 @@ type Node struct {
 	Online bool
 	Mem    uint64
 	MaxMem uint64
+	// IP is the cluster address reported by /cluster/status.
+	IP string
+	// Bridges are the network bridges of the node. Nil means "vmbr0".
+	Bridges []string
 }
 
 // VM is a fake VM or template.
@@ -50,6 +55,12 @@ type VM struct {
 	// AgentAddresses are returned by the guest agent. Nil means the agent
 	// is not running.
 	AgentAddresses []string
+	// AgentFiles are the files the guest agent can read. Nil means the
+	// agent is not running.
+	AgentFiles map[string]string
+	// PowerOffAfterPolls makes a running VM stop by itself after this many
+	// status requests, like a guest that shuts down. 0 disables it.
+	PowerOffAfterPolls int
 
 	// stats is what /cluster/resources reports as name, status and
 	// template flag. Like pvestatd on a real node, the fake only updates it
@@ -63,7 +74,9 @@ type vmStats struct {
 	template bool
 }
 
-func (vm *VM) publish() {
+// Publish updates the name, status and template flag that /cluster/resources
+// reports for this VM, like pvestatd does. A BootHook may call it.
+func (vm *VM) Publish() {
 	name := vm.Config["name"]
 	if name == "" {
 		name = fmt.Sprintf("VM %d", vm.VMID)
@@ -88,12 +101,19 @@ type Server struct {
 	tasks   map[string]string // upid -> exit status
 	upidSeq atomic.Int64
 	log     []string
+	access  accessState
 
 	// Failure injection. Each hook may return an error message, which makes
 	// the matching operation fail. Hooks run under the server lock.
 	CloneHook  func(src, newID int) (apiErr string, taskErr string)
 	StartHook  func(vmid int) (taskErr string)
 	UploadHook func(filename string) (apiErr string)
+	// BootHook runs under the server lock after a VM starts. It may change
+	// the VM, for example to make it power off by itself.
+	BootHook func(vm *VM)
+	// DownloadHook, when it returns data, replaces the download of url and
+	// its checksum check. Manual dry runs use it to avoid large downloads.
+	DownloadHook func(url string) []byte
 }
 
 // New starts a fake server with one node named node.
@@ -106,11 +126,15 @@ func New(tokenID, tokenSecret string, nodes ...string) *Server {
 		vms:         map[int]*VM{},
 		volumes:     map[string][]byte{},
 		tasks:       map[string]string{},
+		access:      newAccessState(),
 	}
-	for _, n := range nodes {
-		s.nodes[n] = &Node{Name: n, Online: true, Mem: 8 << 30, MaxMem: 64 << 30}
+	for i, n := range nodes {
+		s.nodes[n] = &Node{Name: n, Online: true, Mem: 8 << 30, MaxMem: 64 << 30, IP: fmt.Sprintf("192.0.2.%d", 10+i)}
 	}
-	s.Server = httptest.NewTLSServer(http.HandlerFunc(s.serve))
+	s.Server = httptest.NewUnstartedServer(http.HandlerFunc(s.serve))
+	// Clients that refuse the self-signed certificate are expected.
+	s.Server.Config.ErrorLog = log.New(io.Discard, "", 0)
+	s.Server.StartTLS()
 	return s
 }
 
@@ -137,7 +161,7 @@ func (s *Server) AddVM(vm VM) {
 	if vm.Template {
 		vm.Config["template"] = "1"
 	}
-	vm.publish()
+	vm.Publish()
 	s.vms[vm.VMID] = &vm
 }
 
@@ -148,7 +172,7 @@ func (s *Server) PublishStats() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, vm := range s.vms {
-		vm.publish()
+		vm.Publish()
 	}
 }
 
@@ -216,7 +240,7 @@ func (s *Server) Requests() []string {
 
 var (
 	reVM      = regexp.MustCompile(`^/nodes/([^/]+)/qemu/(\d+)(/.*)?$`)
-	reStorage = regexp.MustCompile(`^/nodes/([^/]+)/storage/([^/]+)/(upload|content|content/(.+))$`)
+	reStorage = regexp.MustCompile(`^/nodes/([^/]+)/storage/([^/]+)/(upload|download-url|content|content/(.+))$`)
 	reTask    = regexp.MustCompile(`^/nodes/([^/]+)/tasks/([^/]+)/status$`)
 )
 
@@ -228,9 +252,16 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	defer s.mu.Unlock()
 	s.log = append(s.log, r.Method+" "+path)
 
-	want := fmt.Sprintf("PVEAPIToken=%s=%s", s.TokenID, s.TokenSecret)
-	if r.Header.Get("Authorization") != want {
+	if r.Method == http.MethodPost && path == "/access/ticket" {
+		s.ticket(w, r)
+		return
+	}
+	if !s.authenticated(r) {
 		writeErr(w, http.StatusUnauthorized, "authentication failure")
+		return
+	}
+
+	if s.serveAdmin(w, r, path) {
 		return
 	}
 
@@ -378,9 +409,27 @@ func (s *Server) vm(w http.ResponseWriter, r *http.Request, node string, vmid in
 			s.newTask(w, node, "qmdestroy", strconv.Itoa(vmid), "VM is running")
 			return
 		}
+		if vm.Template {
+			base := fmt.Sprintf(":base-%d-", vmid)
+			for _, other := range s.vms {
+				for k, v := range other.Config {
+					if other.VMID != vmid && isDiskKey(k) && strings.Contains(v, base) {
+						s.newTask(w, node, "qmdestroy", strconv.Itoa(vmid),
+							fmt.Sprintf("base volume 'base-%d-disk-0' is still in use by linked cloned", vmid))
+						return
+					}
+				}
+			}
+		}
 		delete(s.vms, vmid)
 		s.newTask(w, node, "qmdestroy", strconv.Itoa(vmid), "")
 	case sub == "/status/current" && r.Method == http.MethodGet:
+		if vm.Status == "running" && vm.PowerOffAfterPolls > 0 {
+			vm.PowerOffAfterPolls--
+			if vm.PowerOffAfterPolls == 0 {
+				vm.Status = "stopped"
+			}
+		}
 		writeData(w, map[string]any{
 			"vmid": vmid, "name": vm.Config["name"], "status": vm.Status,
 			"qmpstatus": vm.Status, "lock": vm.Lock, "tags": vm.Config["tags"],
@@ -440,11 +489,26 @@ func (s *Server) vm(w http.ResponseWriter, r *http.Request, node string, vmid in
 		}
 		if exit == "" {
 			vm.Status = "running"
+			if s.BootHook != nil {
+				s.BootHook(vm)
+			}
 		}
 		s.newTask(w, node, "qmstart", strconv.Itoa(vmid), exit)
 	case (sub == "/status/stop" || sub == "/status/shutdown") && r.Method == http.MethodPost:
 		vm.Status = "stopped"
 		s.newTask(w, node, "qmstop", strconv.Itoa(vmid), "")
+	case sub == "/template" && r.Method == http.MethodPost:
+		s.template(w, vm)
+	case sub == "/agent/file-read" && r.Method == http.MethodGet:
+		content, ok := vm.AgentFiles[r.URL.Query().Get("file")]
+		switch {
+		case vm.Status != "running" || vm.AgentFiles == nil:
+			writeErr(w, http.StatusInternalServerError, "QEMU guest agent is not running")
+		case !ok:
+			writeErr(w, http.StatusInternalServerError, "guest-file-open failed: No such file or directory")
+		default:
+			writeData(w, map[string]any{"content": content})
+		}
 	case sub == "/agent/network-get-interfaces" && r.Method == http.MethodGet:
 		if vm.Status != "running" || vm.AgentAddresses == nil {
 			writeErr(w, http.StatusInternalServerError, "QEMU guest agent is not running")
@@ -555,6 +619,8 @@ func (s *Server) storage(w http.ResponseWriter, r *http.Request, node, storage, 
 		}
 		s.volumes[storage+":iso/"+filename] = data
 		s.newTask(w, node, "imgcopy", "", "")
+	case op == "download-url" && r.Method == http.MethodPost:
+		s.downloadURL(w, r, node, storage)
 	case op == "content" && r.Method == http.MethodGet:
 		out := []map[string]any{}
 		volids := make([]string, 0, len(s.volumes))
@@ -562,9 +628,14 @@ func (s *Server) storage(w http.ResponseWriter, r *http.Request, node, storage, 
 			volids = append(volids, volid)
 		}
 		sort.Strings(volids)
+		want := r.URL.Query().Get("content")
 		for _, volid := range volids {
-			if strings.HasPrefix(volid, storage+":") {
-				out = append(out, map[string]any{"volid": volid, "content": "iso", "size": len(s.volumes[volid])})
+			if !strings.HasPrefix(volid, storage+":") {
+				continue
+			}
+			content, _, _ := strings.Cut(strings.TrimPrefix(volid, storage+":"), "/")
+			if want == "" || want == content {
+				out = append(out, map[string]any{"volid": volid, "content": content, "size": len(s.volumes[volid])})
 			}
 		}
 		writeData(w, out)

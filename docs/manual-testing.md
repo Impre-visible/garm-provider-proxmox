@@ -23,20 +23,28 @@ result. Run it in the shell of a Proxmox VE node, as root:
 bash -c "$(curl -fsSL https://raw.githubusercontent.com/Impre-visible/garm-provider-proxmox/HEAD/scripts/smoke-test.sh)"
 ```
 
-It asks for the node, the template VMID, the runner VMID range, the storages,
-the bridge and the pool, refuses to run if another guest uses those VMIDs,
-then prints PASS or FAIL for each check. It needs about 600 MB of RAM for a
-few seconds while compiling, then runs test VMs of 1 GB each, up to 3 at
-once. It pauses after the first VM is
-created so you can watch cloud-init in its console. Everything it creates
-lives in `/root/garm-provider-proxmox-test`, and this command removes all of
-it (VMs, template, token, user, roles, pool and files):
+It builds the provider from source and runs
+[`garm-provider-proxmox init`](init.md), which asks its questions (VMID
+range, storage, bridge, ...) and builds the template. It then runs init a
+second time to check that nothing changes, runs every provider command the
+way GARM does, and prints PASS or FAIL for each check. It pauses after the
+first runner VM is created so you can watch cloud-init in its console.
+
+It needs about 600 MB of RAM for a few seconds while compiling, a 2 GB VM
+for about 5 minutes while init builds the template, then test VMs of 1 GB
+each, up to 3 at once. The configuration and the token secret stay in
+`/root/garm-provider-proxmox-test`, not in `/etc/garm`. This command removes
+everything the test created (VMs, template, token, user, roles, storage,
+pool and files) and leaves what existed before:
 
 ```bash
 bash /root/garm-provider-proxmox-test/src/scripts/smoke-test.sh cleanup
 ```
 
-The rest of this page does the same thing by hand.
+Without a terminal, pass init flags in `GPP_INIT_ARGS`, at least the range:
+`GPP_INIT_ARGS="--vmid-range 7000-7099"`.
+
+The rest of this page does the same thing by hand, without init.
 
 ## 1. Choose your values
 

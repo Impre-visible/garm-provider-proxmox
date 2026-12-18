@@ -7,19 +7,24 @@
 package pve
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"crypto/tls"
 	"crypto/x509"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"time"
 
 	proxmox "github.com/luthermonson/go-proxmox"
 
+	"github.com/Impre-visible/garm-provider-proxmox/internal/config"
 	"github.com/Impre-visible/garm-provider-proxmox/internal/logging"
 )
 
@@ -37,16 +42,22 @@ var (
 // TaskPollInterval is how often running tasks are polled.
 var TaskPollInterval = time.Second
 
-// Options configures a Client.
+// Options configures a Client. Set either TokenID and TokenSecret, or
+// Username and Password (the client then logs in with a ticket).
 type Options struct {
 	URL                string
 	TokenID            string
 	TokenSecret        string
+	Username           string
+	Password           string
 	InsecureSkipVerify bool
 	CACertFile         string
-	Timeout            time.Duration
-	UserAgent          string
-	Logger             *slog.Logger
+	// TLSFingerprint pins the SHA-256 fingerprint of the server
+	// certificate instead of verifying its chain.
+	TLSFingerprint string
+	Timeout        time.Duration
+	UserAgent      string
+	Logger         *slog.Logger
 	// HTTPClient replaces the default HTTP client. Tests use it.
 	HTTPClient *http.Client
 }
@@ -63,11 +74,29 @@ func New(o Options) (*Client, error) {
 		o.Logger = logging.Discard()
 	}
 	opts := []proxmox.Option{
-		proxmox.WithAPIToken(o.TokenID, o.TokenSecret),
 		proxmox.WithLogger(logging.ProxmoxAdapter{Logger: o.Logger}),
+	}
+	if o.Username != "" {
+		opts = append(opts, proxmox.WithCredentials(&proxmox.Credentials{Username: o.Username, Password: o.Password}))
+	} else {
+		opts = append(opts, proxmox.WithAPIToken(o.TokenID, o.TokenSecret))
 	}
 	if o.UserAgent != "" {
 		opts = append(opts, proxmox.WithUserAgent(o.UserAgent))
+	}
+	if o.TLSFingerprint != "" {
+		if o.InsecureSkipVerify || o.CACertFile != "" {
+			return nil, errors.New("a TLS fingerprint excludes the other TLS options")
+		}
+		fp, err := config.ParseFingerprint(o.TLSFingerprint)
+		if err != nil {
+			return nil, fmt.Errorf("TLS fingerprint: %w", err)
+		}
+		if o.HTTPClient == nil {
+			tr := http.DefaultTransport.(*http.Transport).Clone()
+			tr.TLSClientConfig = PinnedTLSConfig(fp)
+			o.HTTPClient = &http.Client{Transport: tr}
+		}
 	}
 	if o.HTTPClient != nil {
 		opts = append(opts, proxmox.WithHTTPClient(o.HTTPClient))
@@ -96,6 +125,70 @@ func New(o Options) (*Client, error) {
 		api: proxmox.NewClient(o.URL, opts...),
 		log: o.Logger,
 	}, nil
+}
+
+// PinnedTLSConfig returns a TLS configuration that accepts exactly the
+// server certificate whose SHA-256 fingerprint is fp, whoever signed it.
+func PinnedTLSConfig(fp []byte) *tls.Config {
+	return &tls.Config{
+		MinVersion: tls.VersionTLS12,
+		// The chain is not verified: VerifyConnection checks the pin.
+		InsecureSkipVerify: true, //nolint:gosec // replaced by the fingerprint check
+		VerifyConnection: func(cs tls.ConnectionState) error {
+			if len(cs.PeerCertificates) == 0 {
+				return errors.New("the server sent no certificate")
+			}
+			sum := sha256.Sum256(cs.PeerCertificates[0].Raw)
+			if !bytes.Equal(sum[:], fp) {
+				return fmt.Errorf("the server certificate fingerprint is %s, not the pinned %s",
+					config.FormatFingerprint(sum[:]), config.FormatFingerprint(fp))
+			}
+			return nil
+		},
+	}
+}
+
+// ServerCertificate connects to the host of rawURL and returns the
+// certificate it presents, without verifying it.
+func ServerCertificate(ctx context.Context, rawURL string) (*x509.Certificate, error) {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return nil, err
+	}
+	host := u.Host
+	if u.Port() == "" {
+		host = net.JoinHostPort(u.Hostname(), "443")
+	}
+	d := tls.Dialer{Config: &tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS12}} //nolint:gosec // only reads the certificate
+	conn, err := d.DialContext(ctx, "tcp", host)
+	if err != nil {
+		return nil, fmt.Errorf("connecting to %s: %w", host, err)
+	}
+	defer conn.Close()
+	certs := conn.(*tls.Conn).ConnectionState().PeerCertificates
+	if len(certs) == 0 {
+		return nil, fmt.Errorf("%s sent no certificate", host)
+	}
+	return certs[0], nil
+}
+
+// Fingerprint returns the SHA-256 fingerprint of a certificate.
+func Fingerprint(cert *x509.Certificate) string {
+	sum := sha256.Sum256(cert.Raw)
+	return config.FormatFingerprint(sum[:])
+}
+
+// Login creates a session when the client uses a user name and password.
+// It fails clearly when the account needs a second factor, which this
+// program does not support.
+func (c *Client) Login(ctx context.Context) error {
+	if err := c.api.CreateSession(ctx); err != nil && !errors.Is(err, proxmox.ErrSessionExists) {
+		return fmt.Errorf("logging in: %w", err)
+	}
+	if s := c.api.Session(); s != nil && strings.Contains(s.Ticket, "!tfa!") {
+		return errors.New("logging in: this account uses two-factor authentication; use an API token instead")
+	}
+	return nil
 }
 
 // Guest is a VM or container as listed by /cluster/resources.
@@ -163,6 +256,9 @@ func (c *Client) Version(ctx context.Context) (string, error) {
 	return v.Version, nil
 }
 
+// TemplateTag marks the templates that "garm-provider-proxmox init" builds.
+const TemplateTag = "garm-template"
+
 // Guests lists the VMs and containers the token can see, on all nodes.
 func (c *Client) Guests(ctx context.Context) ([]Guest, error) {
 	rs, err := c.cluster().Resources(ctx, "vm")
@@ -190,10 +286,12 @@ func (c *Client) Guests(ctx context.Context) ([]Guest, error) {
 	// from the statistics that pvestatd publishes about every 10 seconds;
 	// tags come from the VM config. A VM created since the last update has
 	// no name yet (Proxmox never reports an empty name otherwise), so read
-	// these fields from the VM itself.
+	// these fields from the VM itself. Templates built by init are read too:
+	// init renames them and converts them to templates just before it ends,
+	// and a second run, or the first runner, can follow within seconds.
 	kept := out[:0]
 	for _, g := range out {
-		if g.Type == "qemu" && g.Name == "" {
+		if g.Type == "qemu" && (g.Name == "" || g.HasTag(TemplateTag)) {
 			vm, err := c.VM(ctx, g.Node, g.VMID)
 			if IsNotFound(err) {
 				continue // deleted since the listing
