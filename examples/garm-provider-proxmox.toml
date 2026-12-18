@@ -1,0 +1,87 @@
+# Example configuration of the GARM Proxmox Provider (garm-provider-proxmox).
+#
+# GARM passes the path of this file to the provider. Keep it readable only by
+# the user that runs GARM (chmod 600), and keep the API token secret in a
+# separate file.
+#
+# Every option is described in docs/configuration.md.
+
+# Log level: debug, info, warn or error. Logs go to stderr, never to stdout.
+log_level = "info"
+# Optional: also append logs to this file (GARM does not keep the stderr of
+# successful calls).
+# log_file = "/var/log/garm/garm-provider-proxmox.log"
+
+[proxmox]
+# URL of the Proxmox VE API. In a cluster, any node works.
+api_url = "https://pve1.example.lan:8006"
+# API token ID (user@realm!tokenname) created by "garm-provider-proxmox init"
+# or by hand (see docs/privileges.md).
+token_id = "garm@pve!garm-provider"
+# File that contains only the token secret (a UUID). Use token_secret instead
+# to put the secret here directly.
+token_secret_file = "/etc/garm/proxmox-token-secret"
+# Proxmox uses a self-signed certificate by default. Point ca_cert_file at
+# /etc/pve/pve-root-ca.pem (copied from a node), or, as a last resort, set
+# insecure_skip_verify = true.
+ca_cert_file = "/etc/garm/pve-root-ca.pem"
+# insecure_skip_verify = false
+# request_timeout_seconds = 60
+
+[vm]
+# Nodes that may run runners. Leave empty to use every online node.
+nodes = ["pve1"]
+# Template used when a GARM pool has image "default". A pool can also name
+# another template by name or VMID.
+template = "garm-debian-13"
+# VMIDs reserved for runners. The provider never creates, changes or deletes
+# a VM outside this range.
+vmid_min = 7000
+vmid_max = 7099
+# Proxmox resource pool that runner VMs are added to (it must exist).
+pool = "garm-runners"
+# "linked" clones are fast and small but stay on the template storage.
+# "full" clones copy the disk to "storage".
+clone_mode = "linked"
+# storage = "local-lvm"
+# Bridge (and optional VLAN tag) of the runner network card. Leave bridge
+# empty to keep the template network settings.
+bridge = "vmbr0"
+# vlan = 30
+# Clone templates to other cluster nodes (needs shared template storage).
+# cross_node_clone = false
+
+[cloud_init]
+# "iso": a small NoCloud ISO is built and uploaded through the API.
+# "snippet": snippet files are written over SSH and attached with cicustom.
+method = "iso"
+# Storage that receives the ISO (content type "ISO image") or the snippets
+# (content type "Snippets").
+storage = "local"
+
+# Only used by the snippet method.
+# snippets_dir = "/var/lib/vz/snippets"
+# [cloud_init.ssh]
+# user = "root"
+# port = 22
+# private_key_file = "/etc/garm/ssh/id_ed25519"
+# known_hosts_file = "/etc/garm/ssh/known_hosts"
+# [cloud_init.ssh.hosts]
+# pve1 = "192.0.2.11"
+
+# Named VM sizes. A GARM pool selects one with its flavor. The "default"
+# flavor keeps the template hardware unless it is defined here.
+[flavors.small]
+cores = 2
+memory_mb = 4096
+disk_gb = 20
+
+[flavors.medium]
+cores = 4
+memory_mb = 8192
+disk_gb = 40
+
+[flavors.large]
+cores = 8
+memory_mb = 16384
+disk_gb = 80

@@ -1,0 +1,23 @@
+{
+  "name": "garm-test-1",
+  "tools": [
+    {
+      "os": "linux",
+      "architecture": "x64",
+      "download_url": "https://github.com/actions/runner/releases/download/v2.321.0/actions-runner-linux-x64-2.321.0.tar.gz",
+      "filename": "actions-runner-linux-x64-2.321.0.tar.gz"
+    }
+  ],
+  "repo_url": "https://github.com/example/repo",
+  "callback-url": "http://127.0.0.1:9/api/v1/callbacks",
+  "metadata-url": "http://127.0.0.1:9/api/v1/metadata",
+  "instance-token": "not-a-real-token",
+  "ssh-keys": [],
+  "extra_specs": {},
+  "os_type": "linux",
+  "arch": "amd64",
+  "flavor": "small",
+  "image": "default",
+  "labels": ["self-hosted", "proxmox"],
+  "pool_id": "00000000-0000-0000-0000-000000000000"
+}

@@ -1,0 +1,7 @@
+# Build output
+/garm-provider-proxmox
+/dist/
+
+# Local test files: never commit secrets
+*.secret
+token-secret
