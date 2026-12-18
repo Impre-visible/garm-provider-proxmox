@@ -168,3 +168,53 @@ func TestErrorClassifiers(t *testing.T) {
 		t.Fatal("PVE 9.2 wording must match")
 	}
 }
+
+// /cluster/resources has no name, status or template flag for a VM created
+// since pvestatd's last update (about 10 seconds). Guests reads them from the
+// VM instead.
+func TestGuestsBeforeStatsArePublished(t *testing.T) {
+	srv := pvefake.New(tokenID, tokenSecret, "pve1")
+	defer srv.Close()
+	srv.AddVM(pvefake.VM{VMID: 9000, Node: "pve1", Template: true, Config: map[string]string{"name": "tmpl"}})
+	c := newClient(t, srv, tokenSecret)
+	ctx := context.Background()
+
+	if err := c.Clone(ctx, "pve1", 9000, pve.CloneSpec{NewID: 7000, Name: "fresh"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Start(ctx, "pve1", 7000); err != nil {
+		t.Fatal(err)
+	}
+	fresh := func() pve.Guest {
+		t.Helper()
+		guests, err := c.Guests(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, g := range guests {
+			if g.VMID == 7000 {
+				return g
+			}
+		}
+		t.Fatalf("VM 7000 not listed: %+v", guests)
+		return pve.Guest{}
+	}
+	if g := fresh(); g.Name != "fresh" || g.Status != "running" || g.Template {
+		t.Fatalf("unexpected guest: %+v", g)
+	}
+
+	// The published status lags behind; Status reads the live one.
+	srv.PublishStats()
+	if err := c.Stop(ctx, "pve1", 7000); err != nil {
+		t.Fatal(err)
+	}
+	if g := fresh(); g.Status != "running" {
+		t.Fatalf("the fake should still publish the old status, got %q", g.Status)
+	}
+	if st, err := c.Status(ctx, "pve1", 7000); err != nil || st != "stopped" {
+		t.Fatalf("Status() = %q, %v", st, err)
+	}
+	if _, err := c.Status(ctx, "pve1", 7999); !pve.IsNotFound(err) {
+		t.Fatalf("Status() of a missing VM: %v", err)
+	}
+}

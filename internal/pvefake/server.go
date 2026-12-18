@@ -50,6 +50,25 @@ type VM struct {
 	// AgentAddresses are returned by the guest agent. Nil means the agent
 	// is not running.
 	AgentAddresses []string
+
+	// stats is what /cluster/resources reports as name, status and
+	// template flag. Like pvestatd on a real node, the fake only updates it
+	// in PublishStats: VMs created by a clone have none until then.
+	stats *vmStats
+}
+
+type vmStats struct {
+	name     string
+	status   string
+	template bool
+}
+
+func (vm *VM) publish() {
+	name := vm.Config["name"]
+	if name == "" {
+		name = fmt.Sprintf("VM %d", vm.VMID)
+	}
+	vm.stats = &vmStats{name: name, status: vm.Status, template: vm.Template}
 }
 
 // Server is a fake Proxmox VE API server. Its exported fields may be changed
@@ -118,7 +137,19 @@ func (s *Server) AddVM(vm VM) {
 	if vm.Template {
 		vm.Config["template"] = "1"
 	}
+	vm.publish()
 	s.vms[vm.VMID] = &vm
+}
+
+// PublishStats updates the name, status and template flag that
+// /cluster/resources reports for every VM, like pvestatd does about every
+// 10 seconds on a real node.
+func (s *Server) PublishStats() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, vm := range s.vms {
+		vm.publish()
+	}
 }
 
 // GetVM returns a copy of a VM, or false.
@@ -239,15 +270,16 @@ func (s *Server) resources(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		e := map[string]any{
-			"id":       fmt.Sprintf("qemu/%d", vm.VMID),
-			"type":     "qemu",
-			"vmid":     vm.VMID,
-			"node":     vm.Node,
-			"status":   vm.Status,
-			"template": boolInt(vm.Template),
+			"id":     fmt.Sprintf("qemu/%d", vm.VMID),
+			"type":   "qemu",
+			"vmid":   vm.VMID,
+			"node":   vm.Node,
+			"status": "unknown",
 		}
-		if n := vm.Config["name"]; n != "" {
-			e["name"] = n
+		if vm.stats != nil {
+			e["name"] = vm.stats.name
+			e["status"] = vm.stats.status
+			e["template"] = boolInt(vm.stats.template)
 		}
 		if t := vm.Config["tags"]; t != "" {
 			e["tags"] = t

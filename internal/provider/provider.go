@@ -69,6 +69,7 @@ type API interface {
 	VMIDFree(ctx context.Context, vmid int) (bool, error)
 	Clone(ctx context.Context, node string, srcVMID int, spec pve.CloneSpec) error
 	VM(ctx context.Context, node string, vmid int) (*pve.VM, error)
+	Status(ctx context.Context, node string, vmid int) (string, error)
 	SetConfig(ctx context.Context, node string, vmid int, set map[string]string, del []string) error
 	ResizeDisk(ctx context.Context, node string, vmid int, disk, size string) error
 	Start(ctx context.Context, node string, vmid int) error

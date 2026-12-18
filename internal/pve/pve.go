@@ -185,7 +185,43 @@ func (c *Client) Guests(ctx context.Context) ([]Guest, error) {
 			Tags:     SplitTags(r.Tags),
 		})
 	}
-	return out, nil
+
+	// /cluster/resources takes the name, status and template flag of a VM
+	// from the statistics that pvestatd publishes about every 10 seconds;
+	// tags come from the VM config. A VM created since the last update has
+	// no name yet (Proxmox never reports an empty name otherwise), so read
+	// these fields from the VM itself.
+	kept := out[:0]
+	for _, g := range out {
+		if g.Type == "qemu" && g.Name == "" {
+			vm, err := c.VM(ctx, g.Node, g.VMID)
+			if IsNotFound(err) {
+				continue // deleted since the listing
+			}
+			if err != nil {
+				return nil, err
+			}
+			g.Status = vm.Status
+			if vm.Config != nil {
+				g.Name = vm.Config.Name
+				g.Template = bool(vm.Config.Template)
+			}
+		}
+		kept = append(kept, g)
+	}
+	return kept, nil
+}
+
+// Status returns the current status of a VM ("running" or "stopped"),
+// read from the node. Unlike Guests, it is never out of date.
+func (c *Client) Status(ctx context.Context, node string, vmid int) (string, error) {
+	var st struct {
+		Status string `json:"status"`
+	}
+	if err := c.api.Get(ctx, fmt.Sprintf("/nodes/%s/qemu/%d/status/current", node, vmid), &st); err != nil {
+		return "", fmt.Errorf("reading the status of VM %d: %w", vmid, err)
+	}
+	return st.Status, nil
 }
 
 // Nodes lists the cluster nodes.

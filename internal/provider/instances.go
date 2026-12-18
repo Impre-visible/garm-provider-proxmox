@@ -28,6 +28,15 @@ func (p *Provider) GetInstance(ctx context.Context, instance string) (commonPara
 		return commonParams.ProviderInstance{}, commonErrors.NewNotFoundError("instance %s not found", instance)
 	}
 	g := matches[0]
+	// The status in the cluster listing can be 10 seconds old.
+	status, err := p.api.Status(ctx, g.Node, g.VMID)
+	switch {
+	case pve.IsNotFound(err):
+		return commonParams.ProviderInstance{}, commonErrors.NewNotFoundError("instance %s not found", instance)
+	case err != nil:
+		return commonParams.ProviderInstance{}, err
+	}
+	g.Status = status
 	inst := p.toInstance(g)
 	if g.Status == "running" {
 		addrs, err := p.api.GuestAddresses(ctx, g.Node, g.VMID)
@@ -113,7 +122,11 @@ func (p *Provider) Start(ctx context.Context, instance string) error {
 	if err != nil {
 		return err
 	}
-	if g.Status == "running" {
+	status, err := p.api.Status(ctx, g.Node, g.VMID)
+	if err != nil {
+		return err
+	}
+	if status == "running" {
 		return nil
 	}
 	if err := p.api.Start(ctx, g.Node, g.VMID); err != nil {
@@ -130,7 +143,11 @@ func (p *Provider) Stop(ctx context.Context, instance string, force bool) error 
 	if err != nil {
 		return err
 	}
-	if g.Status == "stopped" {
+	status, err := p.api.Status(ctx, g.Node, g.VMID)
+	if err != nil {
+		return err
+	}
+	if status == "stopped" {
 		return nil
 	}
 	if force {

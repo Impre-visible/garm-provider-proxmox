@@ -522,6 +522,51 @@ func TestStartStop(t *testing.T) {
 	}
 }
 
+// The cluster listing shows the status published by pvestatd, which can be
+// 10 seconds old. Start and Stop must not trust it.
+func TestStartStopWithStaleListing(t *testing.T) {
+	e := newEnv(t, "")
+	p := e.provider(t, nil)
+	ctx := context.Background()
+	if inst, _ := p.CreateInstance(ctx, bootstrap("garm-stale")); inst.Status != commonParams.InstanceRunning {
+		t.Fatalf("CreateInstance: %+v (%s)", inst, inst.ProviderFault)
+	}
+	vmid := e.vmidOf(t, "garm-stale")
+	e.srv.PublishStats() // the listing says "running" from now on
+
+	if err := p.Stop(ctx, "garm-stale", true); err != nil {
+		t.Fatal(err)
+	}
+	if vm, _ := e.srv.GetVM(vmid); vm.Status != "stopped" {
+		t.Fatalf("status %s after Stop", vm.Status)
+	}
+	if got, _ := p.GetInstance(ctx, "garm-stale"); got.Status != commonParams.InstanceStopped {
+		t.Fatalf("GetInstance reports %s after Stop", got.Status)
+	}
+	if err := p.Start(ctx, "garm-stale"); err != nil {
+		t.Fatal(err)
+	}
+	if vm, _ := e.srv.GetVM(vmid); vm.Status != "running" {
+		t.Fatalf("Start trusted the stale listing: status %s", vm.Status)
+	}
+}
+
+// A VM is found by name as soon as it exists, before pvestatd publishes it.
+func TestDeleteRightAfterCreate(t *testing.T) {
+	e := newEnv(t, "")
+	p := e.provider(t, nil)
+	ctx := context.Background()
+	p.CreateInstance(ctx, bootstrap("garm-quick"))
+	if err := p.DeleteInstance(ctx, "garm-quick"); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range e.srv.VMIDs() {
+		if vm, _ := e.srv.GetVM(id); vm.Config["name"] == "garm-quick" {
+			t.Fatalf("VM %d was left behind", id)
+		}
+	}
+}
+
 type memSnippets struct {
 	mu    sync.Mutex
 	files map[string][]byte // node/name -> data
@@ -712,4 +757,16 @@ func TestNewRequiresControllerID(t *testing.T) {
 	if _, err := New(Options{Config: e.cfg, API: e.api}); err == nil {
 		t.Fatal("want an error")
 	}
+}
+
+// vmidOf returns the VMID of the VM named name in the fake server.
+func (e *env) vmidOf(t *testing.T, name string) int {
+	t.Helper()
+	for _, id := range e.srv.VMIDs() {
+		if vm, _ := e.srv.GetVM(id); vm.Config["name"] == name {
+			return id
+		}
+	}
+	t.Fatalf("no VM named %s", name)
+	return 0
 }

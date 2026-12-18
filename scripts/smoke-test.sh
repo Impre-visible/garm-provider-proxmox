@@ -72,7 +72,21 @@ guests() {
 	pvesh get /cluster/resources --type vm --output-format json |
 		perl -MJSON::PP -0777 -ne 'print join("|", map { $_ // "" } @$_{qw(vmid name node status template pool tags)}), "\n" for @{decode_json($_)}'
 }
-guest_by_name() { guests | awk -F'|' -v n="$1" '$2 == n'; }
+# test_guests: the guests tagged with the controller ID of this test.
+test_guests() { guests | awk -F'|' -v c="garm-ctrl-$CONTROLLER_ID" 'index($7, c)'; }
+# find_vm NAME: the guest line of the test VM named NAME. The name is read
+# from the VM config: /cluster/resources only shows the name of a new VM
+# after pvestatd's next update, about 10 seconds later.
+find_vm() {
+	local line vmid node
+	while IFS= read -r line; do
+		IFS='|' read -r vmid _ node _ <<<"$line"
+		if [[ $(vm_config "$node" "$vmid" | json_get name) == "$1" ]]; then
+			echo "$line"
+			return
+		fi
+	done < <(test_guests)
+}
 guest_by_vmid() { guests | awk -F'|' -v id="$1" '$1 == id'; }
 vm_status() { pvesh get "/nodes/$1/qemu/$2/status/current" --output-format json | json_get status; }
 vm_config() { pvesh get "/nodes/$1/qemu/$2/config" --output-format json; }
@@ -311,7 +325,11 @@ test_lifecycle() {
 		return 1
 	fi
 	pass "status running"
-	IFS='|' read -r vmid _ node _ _ pool tags <<<"$(guest_by_name "$name")"
+	IFS='|' read -r vmid _ node _ _ pool tags <<<"$(find_vm "$name")"
+	if [[ -z $vmid ]]; then
+		fail "no VM named $name with the tag garm-ctrl-$CONTROLLER_ID"
+		return 1
+	fi
 	if ((vmid >= VMID_MIN && vmid <= VMID_MAX)); then pass "VMID $vmid is in the range"; else fail "VMID '$vmid' is not in the range"; fi
 	if [[ $pool == "$POOL" ]]; then pass "VM is in pool $POOL"; else fail "VM pool is '$pool'"; fi
 	if [[ ";$tags;" == *";garm;"* && $tags == *"garm-ctrl-$CONTROLLER_ID"* && $tags == *"garm-pool-$POOL_ID"* ]]; then
@@ -356,10 +374,10 @@ test_parallel() {
 		pids+=($!)
 	done
 	wait "${pids[@]}" || true
-	ids=$(guests | awk -F'|' '$2 ~ /^garm-smoke-p[123]$/ { print $1 }' | sort -u | wc -l)
+	ids=$(for i in 1 2 3; do find_vm "garm-smoke-p$i" | cut -d'|' -f1; done | sort -u | grep -c . || true)
 	if [[ $ids -eq 3 ]]; then pass "3 VMs with 3 different VMIDs"; else fail "$ids distinct VMs instead of 3"; fi
 	provider RemoveAllInstances
-	if [[ $RC -eq 0 && -z $(guests | awk -F'|' -v c="garm-ctrl-$CONTROLLER_ID" 'index($7, c)') ]]; then
+	if [[ $RC -eq 0 && -z $(test_guests) ]]; then
 		pass "RemoveAllInstances removed them all"
 	else
 		fail "RemoveAllInstances (exit $RC)"
@@ -375,7 +393,7 @@ test_errors() {
 	else
 		fail "CreateInstance with a missing template (exit $RC): $OUT"
 	fi
-	if [[ -z $(guest_by_name garm-smoke-err) ]]; then pass "nothing left in Proxmox"; else fail "a VM was left behind"; fi
+	if [[ -z $(test_guests) ]]; then pass "nothing left in Proxmox"; else fail "a VM was left behind"; fi
 	IFACE='' provider ListInstances
 	if [[ $RC -eq 0 && $OUT == "[]" ]]; then pass "interface v0.1.0 works"; else fail "interface v0.1.0 (exit $RC): $OUT"; fi
 }
