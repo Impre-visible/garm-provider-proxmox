@@ -49,10 +49,10 @@ func (s *session) connect(ctx context.Context) (func(), error) {
 		return s.connectLocal(ctx)
 	}
 	if s.o.APIURL == "" {
-		if !s.ui.interactive {
+		if !s.ui.Interactive() {
 			return noop, errors.New("init is not running as root on a Proxmox VE node: pass --api-url and --admin-token-id or --admin-user")
 		}
-		answer, err := s.ui.askValid("Proxmox VE API URL (for example https://pve1.lan:8006)", "", func(a string) error {
+		answer, err := s.ui.AskValid("Proxmox VE API URL (for example https://pve1.lan:8006)", "", func(a string) error {
 			_, err := config.NormalizeAPIURL(a)
 			return err
 		})
@@ -70,7 +70,7 @@ func (s *session) connectLocal(ctx context.Context) (func(), error) {
 	noop := func() {}
 	name := "garm-init-" + randomHex(4)
 	expire := s.env.Now().Add(time.Hour).Unix()
-	s.ui.step("Creating a temporary root API token (root@pam!%s, deleted when init ends)", name)
+	s.ui.Step("Creating a temporary root API token (root@pam!%s, deleted when init ends)", name)
 	out, err := s.env.Command(ctx, "pveum", "user", "token", "add", "root@pam", name,
 		"--privsep", "0", "--expire", strconv.FormatInt(expire, 10),
 		"--comment", "Temporary token of garm-provider-proxmox init",
@@ -82,8 +82,8 @@ func (s *session) connectLocal(ctx context.Context) (func(), error) {
 		cctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		if _, err := s.env.Command(cctx, "pveum", "user", "token", "remove", "root@pam", name); err != nil {
-			s.ui.warn("could not delete the temporary API token root@pam!%s (it expires within an hour): %v", name, err)
-			s.ui.info("Delete it with: pveum user token remove root@pam %s", name)
+			s.ui.Warn("could not delete the temporary API token root@pam!%s (it expires within an hour): %v", name, err)
+			s.ui.Info("Delete it with: pveum user token remove root@pam %s", name)
 		}
 	}
 	var tok struct {
@@ -217,11 +217,11 @@ func (s *session) connectRemote(ctx context.Context) error {
 		opts.Username = s.o.AdminUser
 		opts.Password, err = s.adminPassword(s.o.AdminUser)
 	default:
-		if !s.ui.interactive {
+		if !s.ui.Interactive() {
 			return errors.New("pass --admin-token-id or --admin-user to log in to Proxmox VE")
 		}
 		var who string
-		who, err = s.ui.ask("Administrator account, or admin API token ID (user@realm!name)", "root@pam")
+		who, err = s.ui.Ask("Administrator account, or admin API token ID (user@realm!name)", "root@pam")
 		if err != nil {
 			return err
 		}
@@ -252,7 +252,7 @@ func (s *session) connectRemote(ctx context.Context) error {
 		URL: apiURL, Timeout: apiTimeout, UserAgent: version.UserAgent(),
 		CACertFile: opts.CACertFile, TLSFingerprint: opts.TLSFingerprint, InsecureSkipVerify: opts.InsecureSkipVerify,
 	}
-	s.ui.step("Connected to %s", hostOf(apiURL))
+	s.ui.Step("Connected to %s", hostOf(apiURL))
 	return nil
 }
 
@@ -264,13 +264,13 @@ func (s *session) trustCertificate(ctx context.Context, apiURL string, verifyErr
 		return "", err
 	}
 	fp := pve.Fingerprint(cert)
-	s.ui.warn("this system does not trust the certificate of %s (%v)", hostOf(apiURL), verifyErr)
-	s.ui.info("Its SHA-256 fingerprint is %s", fp)
-	s.ui.info("Compare it with the one shown in the web interface: node > System > Certificates.")
-	if !s.ui.interactive {
+	s.ui.Warn("this system does not trust the certificate of %s (%v)", hostOf(apiURL), verifyErr)
+	s.ui.Info("Its SHA-256 fingerprint is %s", fp)
+	s.ui.Info("Compare it with the one shown in the web interface: node > System > Certificates.")
+	if !s.ui.Interactive() {
 		return "", fmt.Errorf("untrusted certificate: pass --tls-fingerprint %s if it is your server, or --ca-cert-file", fp)
 	}
-	ok, err := s.ui.askBool("Trust this certificate?", false)
+	ok, err := s.ui.AskBool("Trust this certificate?", false)
 	if err != nil {
 		return "", err
 	}
@@ -294,14 +294,14 @@ func (s *session) adminTokenSecret() (string, error) {
 		}
 		return "", errors.New("--admin-token-secret-file is empty")
 	}
-	return s.ui.password("Secret of API token " + s.o.AdminTokenID)
+	return s.ui.Password("Secret of API token " + s.o.AdminTokenID)
 }
 
 func (s *session) adminPassword(user string) (string, error) {
 	if v := s.env.Getenv(EnvAdminPassword); v != "" {
 		return v, nil
 	}
-	return s.ui.password("Password of " + user)
+	return s.ui.Password("Password of " + user)
 }
 
 // verifyTLS checks that the server of rawURL presents a certificate that
@@ -343,7 +343,7 @@ type providerTLS struct {
 // the API: a CA file, the system roots, or as a last resort the pinned
 // certificate fingerprint.
 func (s *session) chooseProviderTLS(ctx context.Context) error {
-	s.ui.step("Choosing how the provider checks the certificate of %s", hostOf(s.providerURL))
+	s.ui.Step("Choosing how the provider checks the certificate of %s", hostOf(s.providerURL))
 	var candidates []string
 	if s.o.CACertFile != "" {
 		candidates = append(candidates, s.o.CACertFile)
@@ -362,12 +362,12 @@ func (s *session) chooseProviderTLS(ctx context.Context) error {
 		}
 		if verifyTLS(ctx, s.providerURL, pool) == nil {
 			s.tls = providerTLS{caPEM: data}
-			s.ui.info("using the CA certificate %s", file)
+			s.ui.Info("using the CA certificate %s", file)
 			return nil
 		}
 	}
 	if verifyTLS(ctx, s.providerURL, nil) == nil {
-		s.ui.info("the certificate is trusted by the system")
+		s.ui.Info("the certificate is trusted by the system")
 		return nil
 	}
 	cert, err := pve.ServerCertificate(ctx, s.providerURL)
@@ -375,7 +375,7 @@ func (s *session) chooseProviderTLS(ctx context.Context) error {
 		return fmt.Errorf("the provider API URL does not answer: %w", err)
 	}
 	s.tls = providerTLS{fingerprint: pve.Fingerprint(cert)}
-	s.ui.warn("the provider will pin the certificate fingerprint of %s: run init again when this certificate changes", hostOf(s.providerURL))
+	s.ui.Warn("the provider will pin the certificate fingerprint of %s: run init again when this certificate changes", hostOf(s.providerURL))
 	return nil
 }
 

@@ -1,0 +1,83 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 The garm-provider-proxmox Authors
+#
+# Release configuration of garm-provider-proxmox. The release workflow runs
+# it when a tag like v1.2.3 is pushed. Try it locally with:
+#
+#   goreleaser release --snapshot --clean
+
+version: 2
+
+project_name: garm-provider-proxmox
+
+builds:
+  - id: garm-provider-proxmox
+    main: .
+    binary: garm-provider-proxmox
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - linux
+    goarch:
+      - amd64
+      - arm64
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w -X github.com/Impre-visible/garm-provider-proxmox/internal/version.Version=v{{ .Version }}
+    mod_timestamp: "{{ .CommitTimestamp }}"
+
+archives:
+  - id: default
+    formats:
+      - tar.gz
+    # No version in the name, so that install.sh can download
+    # releases/latest/download/garm-provider-proxmox_linux_<arch>.tar.gz.
+    name_template: "{{ .ProjectName }}_{{ .Os }}_{{ .Arch }}"
+    files:
+      - LICENSE
+      - README.md
+      - docs/*.md
+      - examples/*
+
+checksum:
+  name_template: checksums.txt
+  algorithm: sha256
+
+nfpms:
+  - id: deb
+    package_name: garm-provider-proxmox
+    file_name_template: "{{ .PackageName }}_{{ .Version }}_{{ .Arch }}"
+    formats:
+      - deb
+    bindir: /usr/bin
+    vendor: The garm-provider-proxmox Authors
+    homepage: https://github.com/Impre-visible/garm-provider-proxmox
+    maintainer: The garm-provider-proxmox Authors <https://github.com/Impre-visible/garm-provider-proxmox>
+    description: |-
+      GARM Proxmox Provider.
+      An external provider for GARM (GitHub Actions Runner Manager) that runs
+      ephemeral GitHub Actions runners as Proxmox VE virtual machines.
+    license: Apache-2.0
+    section: utils
+    contents:
+      - src: LICENSE
+        dst: /usr/share/doc/garm-provider-proxmox/LICENSE
+      - src: README.md
+        dst: /usr/share/doc/garm-provider-proxmox/README.md
+      - src: examples/garm-provider-proxmox.toml
+        dst: /usr/share/doc/garm-provider-proxmox/examples/garm-provider-proxmox.toml
+
+release:
+  github:
+    owner: Impre-visible
+    name: garm-provider-proxmox
+  # Tags like v1.0.0-rc.1 make pre-releases.
+  prerelease: auto
+
+changelog:
+  use: github
+  sort: asc
+  filters:
+    exclude:
+      - "^Merge "

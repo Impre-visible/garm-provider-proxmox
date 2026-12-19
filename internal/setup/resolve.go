@@ -28,7 +28,7 @@ var identRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9.\-_]*$`)
 // that its settings become the defaults. It is not validated: a broken
 // file is simply rewritten.
 func (s *session) loadExisting() error {
-	data, err := os.ReadFile(s.o.ConfigFile)
+	data, err := os.ReadFile(s.file(s.o.ConfigFile))
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
@@ -37,12 +37,12 @@ func (s *session) loadExisting() error {
 	}
 	var cfg config.Config
 	if _, err := toml.Decode(string(data), &cfg); err != nil {
-		s.ui.warn("%s is not valid TOML (%v): it will be replaced", s.o.ConfigFile, err)
+		s.ui.Warn("%s is not valid TOML (%v): it will be replaced", s.o.ConfigFile, err)
 		return nil
 	}
 	cfg.SetDefaults()
 	s.existing = &cfg
-	s.ui.step("Using %s from a previous run for the defaults", s.o.ConfigFile)
+	s.ui.Step("Using %s from a previous run for the defaults", s.o.ConfigFile)
 	return nil
 }
 
@@ -64,7 +64,7 @@ func (s *session) resolve(ctx context.Context) error {
 	if len(s.o.Nodes) > 0 {
 		def = strings.Join(s.o.Nodes, ",")
 	}
-	answer, err := s.ui.askValid("Nodes that run runners (online: "+strings.Join(s.onlineNodes, ", ")+")", def, func(a string) error {
+	answer, err := s.ui.AskValid("Nodes that run runners (online: "+strings.Join(s.onlineNodes, ", ")+")", def, func(a string) error {
 		_, err := s.parseNodes(a)
 		return err
 	})
@@ -79,12 +79,12 @@ func (s *session) resolve(ctx context.Context) error {
 		def = fmt.Sprintf("%d-%d", ex.VM.VMIDMin, ex.VM.VMIDMax)
 	}
 	if def == "" {
-		if !s.ui.interactive {
+		if !s.ui.Interactive() {
 			return errors.New("--vmid-range is required, for example --vmid-range " + DefaultVMIDRange)
 		}
 		def = DefaultVMIDRange
 	}
-	answer, err = s.ui.askValid("VMID range reserved for GARM (runners and templates)", def, func(a string) error {
+	answer, err = s.ui.AskValid("VMID range reserved for GARM (runners and templates)", def, func(a string) error {
 		_, _, err := s.checkRange(a)
 		return err
 	})
@@ -105,7 +105,7 @@ func (s *session) resolve(ctx context.Context) error {
 		def = s.o.Image
 	}
 	ids := imageIDs(s.env.Catalog)
-	answer, err = s.ui.askValid("Runner image ("+strings.Join(ids, ", ")+")", def, func(a string) error {
+	answer, err = s.ui.AskValid("Runner image ("+strings.Join(ids, ", ")+")", def, func(a string) error {
 		if _, ok := findImage(s.env.Catalog, a); !ok {
 			return fmt.Errorf("unknown image %q (known: %s)", a, strings.Join(ids, ", "))
 		}
@@ -118,7 +118,7 @@ func (s *session) resolve(ctx context.Context) error {
 
 	s.docker = !s.o.NoDocker
 	if s.docker {
-		if s.docker, err = s.ui.askBool("Install Docker in the template?", true); err != nil {
+		if s.docker, err = s.ui.AskBool("Install Docker in the template?", true); err != nil {
 			return err
 		}
 	}
@@ -163,7 +163,7 @@ func (s *session) resolve(ctx context.Context) error {
 
 	// API URL for the provider.
 	def = firstNonEmpty(s.o.ProviderAPIURL, ex.Proxmox.APIURL, s.defaultProviderURL())
-	answer, err = s.ui.askValid("Proxmox VE API URL that GARM will use", def, func(a string) error {
+	answer, err = s.ui.AskValid("Proxmox VE API URL that GARM will use", def, func(a string) error {
 		_, err := config.NormalizeAPIURL(a)
 		return err
 	})
@@ -274,7 +274,7 @@ func (s *session) resolveDiskStorage() error {
 	if s.o.DiskStorage != "" {
 		def = s.o.DiskStorage
 	}
-	answer, err := s.ui.askValid("Storage for the template and runner disks ("+strings.Join(candidates, ", ")+")", def, func(a string) error {
+	answer, err := s.ui.AskValid("Storage for the template and runner disks ("+strings.Join(candidates, ", ")+")", def, func(a string) error {
 		if !slices.Contains(candidates, a) {
 			return fmt.Errorf("storage %q cannot hold VM disks on %s (choices: %s)", a, strings.Join(s.nodes, ", "), strings.Join(candidates, ", "))
 		}
@@ -337,7 +337,7 @@ func (s *session) resolveNetwork(ctx context.Context, ex *config.Config) error {
 		def = "vmbr0"
 	}
 	def = firstNonEmpty(s.o.Bridge, ex.VM.Bridge, def)
-	answer, err := s.ui.askValid("Network bridge of the runners ("+strings.Join(common, ", ")+")", def, func(a string) error {
+	answer, err := s.ui.AskValid("Network bridge of the runners ("+strings.Join(common, ", ")+")", def, func(a string) error {
 		if !slices.Contains(common, a) {
 			return fmt.Errorf("bridge %q does not exist on every node (choices: %s)", a, strings.Join(common, ", "))
 		}
@@ -352,7 +352,7 @@ func (s *session) resolveNetwork(ctx context.Context, ex *config.Config) error {
 	if s.o.VLAN != 0 {
 		vlan = s.o.VLAN
 	}
-	answer, err = s.ui.askValid("VLAN tag of the runners (0 for none)", strconv.Itoa(vlan), func(a string) error {
+	answer, err = s.ui.AskValid("VLAN tag of the runners (0 for none)", strconv.Itoa(vlan), func(a string) error {
 		v, err := strconv.Atoi(a)
 		if err != nil || v < 0 || v > 4094 {
 			return errors.New("the VLAN tag is a number from 0 to 4094")
@@ -403,31 +403,14 @@ func firstNonEmpty(vals ...string) string {
 
 // confirm shows the plan and asks for a go-ahead.
 func (s *session) confirm() error {
-	s.ui.step("Plan")
-	s.ui.info("Nodes:            %s", strings.Join(s.nodes, ", "))
-	s.ui.info("VMID range:       %d-%d", s.vmidMin, s.vmidMax)
-	docker := "with Docker"
-	if !s.docker {
-		docker = "without Docker"
-	}
-	s.ui.info("Template:         %s from %s, %s, on %s", s.image.Template, s.image.Name, docker, s.diskStorage.ID)
-	net := s.bridge
-	if s.vlan != 0 {
-		net += fmt.Sprintf(" (VLAN %d)", s.vlan)
-	}
-	s.ui.info("Network:          %s", net)
-	s.ui.info("Pool:             %s", s.pool)
-	s.ui.info("User and token:   %s!%s", s.user, DefaultTokenName)
-	s.ui.info("ISO storage:      %s (%s)", s.isoStorage, s.isoPath)
-	s.ui.info("Provider API URL: %s", strings.TrimSuffix(s.providerURL, "/api2/json"))
-	s.ui.info("Config file:      %s", s.o.ConfigFile)
+	s.plan()
 	if s.o.Yes {
 		return nil
 	}
-	if !s.ui.interactive {
+	if !s.ui.Interactive() {
 		return errors.New("add --yes to run init without a terminal")
 	}
-	ok, err := s.ui.askBool("Proceed?", true)
+	ok, err := s.ui.AskBool("Proceed?", true)
 	if err != nil {
 		return err
 	}
@@ -435,4 +418,26 @@ func (s *session) confirm() error {
 		return errors.New("cancelled")
 	}
 	return nil
+}
+
+// plan shows what init will do.
+func (s *session) plan() {
+	s.ui.Step("Plan")
+	s.ui.Info("Nodes:            %s", strings.Join(s.nodes, ", "))
+	s.ui.Info("VMID range:       %d-%d", s.vmidMin, s.vmidMax)
+	docker := "with Docker"
+	if !s.docker {
+		docker = "without Docker"
+	}
+	s.ui.Info("Template:         %s from %s, %s, on %s", s.image.Template, s.image.Name, docker, s.diskStorage.ID)
+	net := s.bridge
+	if s.vlan != 0 {
+		net += fmt.Sprintf(" (VLAN %d)", s.vlan)
+	}
+	s.ui.Info("Network:          %s", net)
+	s.ui.Info("Pool:             %s", s.pool)
+	s.ui.Info("User and token:   %s!%s", s.user, DefaultTokenName)
+	s.ui.Info("ISO storage:      %s (%s)", s.isoStorage, s.isoPath)
+	s.ui.Info("Provider API URL: %s", strings.TrimSuffix(s.providerURL, "/api2/json"))
+	s.ui.Info("Config file:      %s", s.o.ConfigFile)
 }

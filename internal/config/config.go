@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"sort"
@@ -171,6 +172,14 @@ func Load(path string) (*Config, error) {
 // Parse decodes, defaults and validates a configuration document. Token
 // secret files are read here so that a missing file is reported early.
 func Parse(data []byte) (*Config, error) {
+	return ParseIn(data, "")
+}
+
+// ParseIn is Parse for a configuration that will be used under another root
+// directory: the files it names are read from root joined with their path.
+// The install command uses it to check, on the Proxmox host, the files it
+// prepares for the GARM container.
+func ParseIn(data []byte, root string) (*Config, error) {
 	var cfg Config
 	md, err := toml.Decode(string(data), &cfg)
 	if err != nil {
@@ -184,11 +193,11 @@ func Parse(data []byte) (*Config, error) {
 		return nil, fmt.Errorf("unknown config keys: %s", strings.Join(keys, ", "))
 	}
 	cfg.SetDefaults()
-	if err := cfg.Validate(); err != nil {
+	if err := cfg.validate(root); err != nil {
 		return nil, err
 	}
 	if cfg.Proxmox.TokenSecretFile != "" {
-		secret, err := os.ReadFile(cfg.Proxmox.TokenSecretFile)
+		secret, err := os.ReadFile(filepath.Join(root, cfg.Proxmox.TokenSecretFile))
 		if err != nil {
 			return nil, fmt.Errorf("reading proxmox.token_secret_file: %w", err)
 		}
@@ -231,6 +240,12 @@ func (c *Config) SetDefaults() {
 // Validate checks the configuration. It never includes secret values in the
 // returned error.
 func (c *Config) Validate() error {
+	return c.validate("")
+}
+
+// validate checks the configuration; the files it names are looked up
+// under root.
+func (c *Config) validate(root string) error {
 	var errs []error
 	add := func(format string, args ...any) {
 		errs = append(errs, fmt.Errorf(format, args...))
@@ -275,7 +290,7 @@ func (c *Config) Validate() error {
 		}
 	}
 	if p.CACertFile != "" {
-		if _, err := os.Stat(p.CACertFile); err != nil {
+		if _, err := os.Stat(filepath.Join(root, p.CACertFile)); err != nil {
 			add("proxmox.ca_cert_file: %v", err)
 		}
 	}

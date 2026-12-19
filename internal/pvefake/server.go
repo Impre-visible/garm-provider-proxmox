@@ -38,10 +38,12 @@ type Node struct {
 	Bridges []string
 }
 
-// VM is a fake VM or template.
+// VM is a fake VM, template or container.
 type VM struct {
-	VMID     int
-	Node     string
+	VMID int
+	Node string
+	// Type is "qemu" (or empty) for a VM, "lxc" for a container.
+	Type     string
 	Status   string // "running" or "stopped"
 	Template bool
 	Pool     string
@@ -78,6 +80,9 @@ type vmStats struct {
 // reports for this VM, like pvestatd does. A BootHook may call it.
 func (vm *VM) Publish() {
 	name := vm.Config["name"]
+	if vm.Type == "lxc" {
+		name = vm.Config["hostname"]
+	}
 	if name == "" {
 		name = fmt.Sprintf("VM %d", vm.VMID)
 	}
@@ -114,6 +119,8 @@ type Server struct {
 	// DownloadHook, when it returns data, replaces the download of url and
 	// its checksum check. Manual dry runs use it to avoid large downloads.
 	DownloadHook func(url string) []byte
+	// Appliances are the container templates that nodes can download.
+	Appliances []Appliance
 }
 
 // New starts a fake server with one node named node.
@@ -127,6 +134,7 @@ func New(tokenID, tokenSecret string, nodes ...string) *Server {
 		volumes:     map[string][]byte{},
 		tasks:       map[string]string{},
 		access:      newAccessState(),
+		Appliances:  slices.Clone(DefaultAppliances),
 	}
 	for i, n := range nodes {
 		s.nodes[n] = &Node{Name: n, Online: true, Mem: 8 << 30, MaxMem: 64 << 30, IP: fmt.Sprintf("192.0.2.%d", 10+i)}
@@ -261,7 +269,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if s.serveAdmin(w, r, path) {
+	if s.serveAdmin(w, r, path) || s.serveContainers(w, r, path) {
 		return
 	}
 
@@ -300,9 +308,13 @@ func (s *Server) resources(w http.ResponseWriter, r *http.Request) {
 		if vm.Hidden {
 			continue
 		}
+		typ := "qemu"
+		if vm.Type == "lxc" {
+			typ = "lxc"
+		}
 		e := map[string]any{
-			"id":     fmt.Sprintf("qemu/%d", vm.VMID),
-			"type":   "qemu",
+			"id":     fmt.Sprintf("%s/%d", typ, vm.VMID),
+			"type":   typ,
 			"vmid":   vm.VMID,
 			"node":   vm.Node,
 			"status": "unknown",
@@ -391,14 +403,14 @@ func (s *Server) newTask(w http.ResponseWriter, node, typ, id, exit string) {
 func (s *Server) vm(w http.ResponseWriter, r *http.Request, node string, vmid int, sub string) {
 	vm, ok := s.vms[vmid]
 	if sub == "/clone" && r.Method == http.MethodPost {
-		if !ok || vm.Node != node {
+		if !ok || vm.Node != node || vm.Type == "lxc" {
 			writeNoConfig(w, node, vmid)
 			return
 		}
 		s.clone(w, r, vm)
 		return
 	}
-	if !ok || vm.Node != node {
+	if !ok || vm.Node != node || vm.Type == "lxc" {
 		writeNoConfig(w, node, vmid)
 		return
 	}

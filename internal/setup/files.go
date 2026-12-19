@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"os"
 	"slices"
 	"strings"
 	"text/template"
@@ -67,22 +68,22 @@ func (s *session) providerConfig() config.Config {
 // writeFiles writes the CA certificate and the provider configuration.
 // The token secret was saved when the token was created.
 func (s *session) writeFiles(_ context.Context) error {
-	s.ui.step("Writing %s", s.o.ConfigFile)
+	s.ui.Step("Writing %s", s.o.ConfigFile)
 	if s.tls.caPEM != nil {
-		if err := writeFileAtomic(s.o.CACertOut, s.tls.caPEM, 0o644); err != nil {
+		if err := writeFileAtomic(s.file(s.o.CACertOut), s.tls.caPEM, 0o644); err != nil {
 			return fmt.Errorf("writing the CA certificate: %w", err)
 		}
-		s.ui.info("CA certificate copied to %s", s.o.CACertOut)
+		s.ui.Info("CA certificate copied to %s", s.o.CACertOut)
 	}
 	c := s.providerConfig()
 	data, err := renderConfig(c, s.env.Now().UTC().Format("2006-01-02"))
 	if err != nil {
 		return err
 	}
-	if _, err := config.Parse(data); err != nil {
+	if _, err := config.ParseIn(data, s.o.FileRoot); err != nil {
 		return fmt.Errorf("the generated configuration is invalid (please report this bug): %w", err)
 	}
-	if err := writeFileAtomic(s.o.ConfigFile, data, 0o640); err != nil {
+	if err := writeFileAtomic(s.file(s.o.ConfigFile), data, 0o640); err != nil {
 		return err
 	}
 	return nil
@@ -91,10 +92,18 @@ func (s *session) writeFiles(_ context.Context) error {
 // verify connects exactly like the provider will, with the new
 // configuration and token, and checks that the templates are visible.
 func (s *session) verify(ctx context.Context) error {
-	s.ui.step("Checking the configuration with the provider token")
-	cfg, err := config.Load(s.o.ConfigFile)
+	s.ui.Step("Checking the configuration with the provider token")
+	data, err := os.ReadFile(s.file(s.o.ConfigFile))
 	if err != nil {
 		return err
+	}
+	cfg, err := config.ParseIn(data, s.o.FileRoot)
+	if err != nil {
+		return err
+	}
+	caFile := ""
+	if cfg.Proxmox.CACertFile != "" {
+		caFile = s.file(cfg.Proxmox.CACertFile)
 	}
 	apiURL, err := config.NormalizeAPIURL(cfg.Proxmox.APIURL)
 	if err != nil {
@@ -102,7 +111,7 @@ func (s *session) verify(ctx context.Context) error {
 	}
 	c, err := pve.New(pve.Options{
 		URL: apiURL, TokenID: cfg.Proxmox.TokenID, TokenSecret: cfg.Proxmox.TokenSecret,
-		InsecureSkipVerify: cfg.Proxmox.InsecureSkipVerify, CACertFile: cfg.Proxmox.CACertFile,
+		InsecureSkipVerify: cfg.Proxmox.InsecureSkipVerify, CACertFile: caFile,
 		TLSFingerprint: cfg.Proxmox.TLSFingerprint, Timeout: cfg.RequestTimeout(), UserAgent: version.UserAgent(),
 	})
 	if err != nil {
@@ -120,7 +129,7 @@ func (s *session) verify(ctx context.Context) error {
 			return fmt.Errorf("the provider token cannot see template %d on %s: check its permissions", id, node)
 		}
 	}
-	s.ui.info("the provider can connect and sees the template")
+	s.ui.Info("the provider can connect and sees the template")
 	return nil
 }
 

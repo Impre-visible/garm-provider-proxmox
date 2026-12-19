@@ -74,8 +74,6 @@ func ParseFlags(args []string, stderr io.Writer) (Options, error) {
 		fmt.Fprint(stderr, usage)
 		fs.PrintDefaults()
 	}
-	var nodes string
-
 	fs.StringVar(&o.APIURL, "api-url", "", "Proxmox VE API URL to connect to (default: the local node, when run as root on it)")
 	fs.StringVar(&o.AdminTokenID, "admin-token-id", "", "admin API token ID, for example root@pam!admin")
 	fs.StringVar(&o.AdminTokenSecretFile, "admin-token-secret-file", "", "file that holds the admin API token secret")
@@ -84,20 +82,7 @@ func ParseFlags(args []string, stderr io.Writer) (Options, error) {
 	fs.StringVar(&o.TLSFingerprint, "tls-fingerprint", "", "SHA-256 fingerprint of the API certificate to trust")
 	fs.BoolVar(&o.InsecureSkipVerify, "insecure-skip-verify", false, "do not check the API certificate of the admin connection")
 
-	fs.StringVar(&nodes, "nodes", "", "comma-separated nodes that run runners (default: all online nodes)")
-	fs.StringVar(&o.VMIDRange, "vmid-range", "", "VMIDs reserved for GARM, for example "+DefaultVMIDRange+" (required without a terminal)")
-	fs.IntVar(&o.TemplateVMID, "template-vmid", 0, "VMID of the template, inside the range (default: the highest free one)")
-	fs.StringVar(&o.Image, "image", "", "runner image: debian-13 (default), debian-12, ubuntu-24.04 or ubuntu-22.04")
-	fs.BoolVar(&o.NoDocker, "no-docker", false, "do not install Docker in the template")
-	fs.StringVar(&o.DiskStorage, "disk-storage", "", "storage of the template and runner disks (default: local-lvm or local-zfs)")
-	fs.StringVar(&o.Bridge, "bridge", "", "network bridge of the runners (default vmbr0)")
-	fs.IntVar(&o.VLAN, "vlan", 0, "VLAN tag of the runners (default: none)")
-	fs.StringVar(&o.Pool, "pool", "", "resource pool of the runner VMs (default "+DefaultPool+")")
-	fs.StringVar(&o.User, "user", "", "Proxmox user of the provider (default "+DefaultUser+")")
-	fs.StringVar(&o.ISOStorage, "iso-storage", "", "storage for the runner ISOs and the image download (default "+DefaultISOStorage+", created by init)")
-	fs.StringVar(&o.ISOStoragePath, "iso-storage-path", "", "directory of the storage that init creates (default "+DefaultISOStoragePath+")")
-	fs.BoolVar(&o.RebuildTemplate, "rebuild-template", false, "build the template again, for example to get newer packages")
-	fs.BoolVar(&o.RotateToken, "rotate-token", false, "replace the API token secret")
+	finish := AddRunnerFlags(fs, &o)
 	fs.StringVar(&o.ProviderAPIURL, "provider-api-url", "", "API URL written in the configuration (default: this node's address)")
 	fs.StringVar(&o.ProviderExecPath, "provider-executable", "", "path of garm-provider-proxmox on the GARM host (default: this program)")
 
@@ -113,13 +98,8 @@ func ParseFlags(args []string, stderr io.Writer) (Options, error) {
 	if fs.NArg() > 0 {
 		return Options{}, fmt.Errorf("unexpected argument %q", fs.Arg(0))
 	}
-	for _, n := range strings.Split(nodes, ",") {
-		if n = strings.TrimSpace(n); n != "" {
-			o.Nodes = append(o.Nodes, n)
-		}
-	}
-	if o.VLAN < 0 || o.VLAN > 4094 {
-		return Options{}, errors.New("--vlan must be between 0 and 4094")
+	if err := finish(); err != nil {
+		return Options{}, err
 	}
 	modes := 0
 	for _, set := range []bool{o.CACertFile != "", o.TLSFingerprint != "", o.InsecureSkipVerify} {
@@ -134,4 +114,36 @@ func ParseFlags(args []string, stderr io.Writer) (Options, error) {
 		return Options{}, errors.New("--admin-token-id and --admin-user are mutually exclusive")
 	}
 	return o, nil
+}
+
+// AddRunnerFlags adds the flags that set up the runners (nodes, VMIDs,
+// template, network, pool...) to fs. The install command shares them. Call
+// the returned function after fs.Parse.
+func AddRunnerFlags(fs *flag.FlagSet, o *Options) func() error {
+	var nodes string
+	fs.StringVar(&nodes, "nodes", "", "comma-separated nodes that run runners (default: all online nodes)")
+	fs.StringVar(&o.VMIDRange, "vmid-range", "", "VMIDs reserved for GARM, for example "+DefaultVMIDRange+" (required without a terminal)")
+	fs.IntVar(&o.TemplateVMID, "template-vmid", 0, "VMID of the template, inside the range (default: the highest free one)")
+	fs.StringVar(&o.Image, "image", "", "runner image: debian-13 (default), debian-12, ubuntu-24.04 or ubuntu-22.04")
+	fs.BoolVar(&o.NoDocker, "no-docker", false, "do not install Docker in the template")
+	fs.StringVar(&o.DiskStorage, "disk-storage", "", "storage of the template and runner disks (default: local-lvm or local-zfs)")
+	fs.StringVar(&o.Bridge, "bridge", "", "network bridge of the runners (default vmbr0)")
+	fs.IntVar(&o.VLAN, "vlan", 0, "VLAN tag of the runners (default: none)")
+	fs.StringVar(&o.Pool, "pool", "", "resource pool of the runner VMs (default "+DefaultPool+")")
+	fs.StringVar(&o.User, "user", "", "Proxmox user of the provider (default "+DefaultUser+")")
+	fs.StringVar(&o.ISOStorage, "iso-storage", "", "storage for the runner ISOs and the image download (default "+DefaultISOStorage+", created by init)")
+	fs.StringVar(&o.ISOStoragePath, "iso-storage-path", "", "directory of the storage that init creates (default "+DefaultISOStoragePath+")")
+	fs.BoolVar(&o.RebuildTemplate, "rebuild-template", false, "build the template again, for example to get newer packages")
+	fs.BoolVar(&o.RotateToken, "rotate-token", false, "replace the API token secret")
+	return func() error {
+		for _, n := range strings.Split(nodes, ",") {
+			if n = strings.TrimSpace(n); n != "" {
+				o.Nodes = append(o.Nodes, n)
+			}
+		}
+		if o.VLAN < 0 || o.VLAN > 4094 {
+			return errors.New("--vlan must be between 0 and 4094")
+		}
+		return nil
+	}
 }

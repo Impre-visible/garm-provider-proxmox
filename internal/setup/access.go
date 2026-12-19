@@ -47,24 +47,24 @@ func (s *session) roles() []pve.Role {
 }
 
 func (s *session) ensurePool(ctx context.Context) error {
-	s.ui.step("Resource pool %s", s.pool)
+	s.ui.Step("Resource pool %s", s.pool)
 	pools, err := s.api.Pools(ctx)
 	if err != nil {
 		return err
 	}
 	if slices.Contains(pools, s.pool) {
-		s.ui.info("already exists")
+		s.ui.Info("already exists")
 		return nil
 	}
 	if err := s.api.CreatePool(ctx, s.pool, "GARM runner VMs"); err != nil {
 		return err
 	}
-	s.ui.info("created")
+	s.ui.Info("created")
 	return nil
 }
 
 func (s *session) ensureRoles(ctx context.Context) error {
-	s.ui.step("Roles")
+	s.ui.Step("Roles")
 	existing, err := s.api.Roles(ctx)
 	if err != nil {
 		return err
@@ -76,14 +76,14 @@ func (s *session) ensureRoles(ctx context.Context) error {
 			if err := s.api.CreateRole(ctx, want.ID, want.Privs); err != nil {
 				return err
 			}
-			s.ui.info("%s created", want.ID)
+			s.ui.Info("%s created", want.ID)
 		case sameSet(existing[i].Privs, want.Privs):
-			s.ui.info("%s is up to date", want.ID)
+			s.ui.Info("%s is up to date", want.ID)
 		default:
 			if err := s.api.SetRolePrivs(ctx, want.ID, want.Privs); err != nil {
 				return err
 			}
-			s.ui.info("%s updated", want.ID)
+			s.ui.Info("%s updated", want.ID)
 		}
 	}
 	return nil
@@ -100,14 +100,14 @@ func sameSet(a, b []string) bool {
 // ISOs and the downloaded cloud image. init only ever changes the storage
 // it created; another storage must already accept ISO images and imports.
 func (s *session) ensureISOStorage(ctx context.Context) error {
-	s.ui.step("ISO storage %s", s.isoStorage)
+	s.ui.Step("ISO storage %s", s.isoStorage)
 	want := []string{"iso", "import"}
 	st, ok := s.storage(s.isoStorage)
 	if !ok {
 		if err := s.api.CreateDirStorage(ctx, s.isoStorage, s.isoPath, want, s.nodes); err != nil {
 			return err
 		}
-		s.ui.info("created a directory storage in %s on %s", s.isoPath, strings.Join(s.nodes, ", "))
+		s.ui.Info("created a directory storage in %s on %s", s.isoPath, strings.Join(s.nodes, ", "))
 		s.storages = append(s.storages, pve.StorageConfig{ID: s.isoStorage, Type: "dir", Path: s.isoPath, Content: want, Nodes: s.nodes})
 		return nil
 	}
@@ -127,7 +127,7 @@ func (s *session) ensureISOStorage(ctx context.Context) error {
 		return fmt.Errorf("storage %s is disabled", s.isoStorage)
 	}
 	if len(missingContent) == 0 && len(missingNodes) == 0 {
-		s.ui.info("already exists")
+		s.ui.Info("already exists")
 		return nil
 	}
 	if s.isoStorage != DefaultISOStorage {
@@ -148,14 +148,14 @@ func (s *session) ensureISOStorage(ctx context.Context) error {
 	if err := s.api.UpdateStorage(ctx, s.isoStorage, content, nodes); err != nil {
 		return err
 	}
-	s.ui.info("updated")
+	s.ui.Info("updated")
 	return nil
 }
 
 // ensureUserAndToken creates the provider user and its API token. A token
 // whose secret is still in the secret file is kept.
 func (s *session) ensureUserAndToken(ctx context.Context) error {
-	s.ui.step("User %s and API token %s", s.user, DefaultTokenName)
+	s.ui.Step("User %s and API token %s", s.user, DefaultTokenName)
 	exists, err := s.api.UserExists(ctx, s.user)
 	if err != nil {
 		return err
@@ -164,7 +164,7 @@ func (s *session) ensureUserAndToken(ctx context.Context) error {
 		if err := s.api.CreateUser(ctx, s.user, "GARM Proxmox Provider (API token only)"); err != nil {
 			return err
 		}
-		s.ui.info("user created")
+		s.ui.Info("user created")
 	}
 
 	tokens, err := s.api.Tokens(ctx, s.user)
@@ -174,11 +174,11 @@ func (s *session) ensureUserAndToken(ctx context.Context) error {
 	s.tokenID = s.user + "!" + DefaultTokenName
 	if slices.Contains(tokens, DefaultTokenName) {
 		if !s.o.RotateToken {
-			if secret, err := readSecret(s.o.TokenSecretFile); err == nil && s.tokenWorks(ctx, secret) {
-				s.ui.info("keeping the existing token (its secret is in %s)", s.o.TokenSecretFile)
+			if secret, err := readSecret(s.file(s.o.TokenSecretFile)); err == nil && s.tokenWorks(ctx, secret) {
+				s.ui.Info("keeping the existing token (its secret is in %s)", s.o.TokenSecretFile)
 				return nil
 			}
-			s.ui.info("the secret of the existing token is not in %s: replacing the token", s.o.TokenSecretFile)
+			s.ui.Info("the secret of the existing token is not in %s: replacing the token", s.o.TokenSecretFile)
 		}
 		if err := s.api.DeleteToken(ctx, s.user, DefaultTokenName); err != nil {
 			return err
@@ -190,10 +190,10 @@ func (s *session) ensureUserAndToken(ctx context.Context) error {
 	}
 	s.tokenID, s.tokenSecret = id, secret
 	// Save the secret at once: Proxmox never shows it again.
-	if err := writeFileAtomic(s.o.TokenSecretFile, []byte(secret+"\n"), 0o600); err != nil {
+	if err := writeFileAtomic(s.file(s.o.TokenSecretFile), []byte(secret+"\n"), 0o600); err != nil {
 		return fmt.Errorf("saving the token secret: %w", err)
 	}
-	s.ui.info("token created, secret saved in %s", s.o.TokenSecretFile)
+	s.ui.Info("token created, secret saved in %s", s.o.TokenSecretFile)
 	return nil
 }
 
@@ -247,7 +247,7 @@ func (s *session) grants() []grant {
 }
 
 func (s *session) ensureACLs(ctx context.Context) error {
-	s.ui.step("Permissions of %s", s.user)
+	s.ui.Step("Permissions of %s", s.user)
 	acls, err := s.api.ACLs(ctx)
 	if err != nil {
 		return err
@@ -257,13 +257,13 @@ func (s *session) ensureACLs(ctx context.Context) error {
 			return a.Type == "user" && a.UGID == s.user && a.Path == g.path && a.RoleID == g.role && a.Propagate == g.propagate
 		})
 		if has {
-			s.ui.info("%s on %s: present", g.role, g.path)
+			s.ui.Info("%s on %s: present", g.role, g.path)
 			continue
 		}
 		if err := s.api.GrantUser(ctx, g.path, g.role, s.user, g.propagate); err != nil {
 			return err
 		}
-		s.ui.info("%s on %s: granted", g.role, g.path)
+		s.ui.Info("%s on %s: granted", g.role, g.path)
 	}
 	return nil
 }

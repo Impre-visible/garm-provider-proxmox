@@ -23,6 +23,7 @@ import (
 
 	"github.com/Impre-visible/garm-provider-proxmox/internal/config"
 	"github.com/Impre-visible/garm-provider-proxmox/internal/pve"
+	"github.com/Impre-visible/garm-provider-proxmox/internal/tui"
 )
 
 // Defaults.
@@ -85,6 +86,12 @@ type Options struct {
 	ConfigFile      string
 	TokenSecretFile string
 	CACertOut       string
+	// FileRoot, when set, is where init reads and writes the three files
+	// above: ConfigFile is read from and written to FileRoot+ConfigFile,
+	// while the paths written in the configuration stay as given. The
+	// install command uses it to prepare the files of the GARM container
+	// on the Proxmox host.
+	FileRoot string
 
 	// Yes accepts every default without asking.
 	Yes bool
@@ -103,6 +110,9 @@ type Env struct {
 	Command func(ctx context.Context, name string, args ...string) ([]byte, error)
 	// ReadPassword reads a secret without echo.
 	ReadPassword func() (string, error)
+	// UI, when set, replaces the UI built from Stdin, Stderr, Interactive
+	// and ReadPassword, so that a caller and init share one input stream.
+	UI *tui.UI
 	// IsRoot reports whether init runs as root.
 	IsRoot func() bool
 	// PVEDir is the Proxmox cluster file system (/etc/pve).
@@ -170,7 +180,7 @@ func runCommand(ctx context.Context, name string, args ...string) ([]byte, error
 type session struct {
 	o   Options
 	env Env
-	ui  *ui
+	ui  *tui.UI
 
 	existing  *config.Config // configuration found on disk, if any
 	api       *pve.Client
@@ -212,35 +222,109 @@ type session struct {
 
 // Run runs init.
 func Run(ctx context.Context, o Options, env Env) error {
-	env.setDefaults()
-	s := &session{o: o, env: env, ui: newUI(env)}
-	return s.run(ctx)
-}
-
-func (s *session) run(ctx context.Context) error {
-	s.setFileDefaults()
-	if err := s.loadExisting(); err != nil {
-		return err
-	}
-
-	cleanup, err := s.connect(ctx)
-	defer cleanup()
+	p, err := Connect(ctx, o, env)
+	defer p.Close()
 	if err != nil {
 		return err
 	}
-	if err := s.checkVersion(ctx); err != nil {
+	if err := p.Resolve(ctx); err != nil {
 		return err
+	}
+	if err := p.s.confirm(); err != nil {
+		return err
+	}
+	if err := p.Apply(ctx); err != nil {
+		return err
+	}
+	p.s.printSummary()
+	return nil
+}
+
+// Session is an init run split in phases, for the install command:
+// Connect, then Resolve (which asks the questions), then Apply (which does
+// the work without asking anything). Close must always be called.
+type Session struct {
+	s       *session
+	cleanup func()
+}
+
+// Connect opens the admin connection and reads the state of the cluster.
+// In local mode it creates a temporary root API token, which Close deletes.
+// The returned Session is never nil.
+func Connect(ctx context.Context, o Options, env Env) (*Session, error) {
+	env.setDefaults()
+	u := env.UI
+	if u == nil {
+		u = tui.New(env.Stdin, env.Stderr, env.Interactive, env.ReadPassword)
+	}
+	s := &session{o: o, env: env, ui: u}
+	s.setFileDefaults()
+	p := &Session{s: s, cleanup: func() {}}
+	cleanup, err := s.connect(ctx)
+	p.cleanup = cleanup
+	if err != nil {
+		return p, err
+	}
+	if err := s.checkVersion(ctx); err != nil {
+		return p, err
 	}
 	if err := s.discover(ctx); err != nil {
-		return err
+		return p, err
 	}
-	if err := s.resolve(ctx); err != nil {
-		return err
-	}
-	if err := s.confirm(); err != nil {
-		return err
-	}
+	return p, nil
+}
 
+// Close ends the session: in local mode it deletes the temporary API token.
+func (p *Session) Close() {
+	p.cleanup()
+	p.cleanup = func() {}
+}
+
+// API is the admin connection.
+func (p *Session) API() *pve.Client { return p.s.api }
+
+// Local reports whether the session runs as root on a Proxmox VE node.
+func (p *Session) Local() bool { return p.s.local }
+
+// Resolve reads the existing configuration and settles every setting,
+// asking the questions that the options leave open.
+func (p *Session) Resolve(ctx context.Context) error {
+	if err := p.s.loadExisting(); err != nil {
+		return err
+	}
+	return p.s.resolve(ctx)
+}
+
+// PrintPlan shows what Apply will do.
+func (p *Session) PrintPlan() { p.s.plan() }
+
+// Settings are the resolved settings of a session.
+type Settings struct {
+	Nodes       []string
+	VMIDMin     int
+	VMIDMax     int
+	Template    string // template name, also the image name of GARM pools
+	DiskStorage string
+	Bridge      string
+	VLAN        int
+	Pool        string
+	ProviderURL string // Proxmox VE API URL that the provider uses
+}
+
+// Settings returns the resolved settings. Call it after Resolve.
+func (p *Session) Settings() Settings {
+	s := p.s
+	return Settings{
+		Nodes: slices.Clone(s.nodes), VMIDMin: s.vmidMin, VMIDMax: s.vmidMax,
+		Template: s.image.Template, DiskStorage: s.diskStorage.ID,
+		Bridge: s.bridge, VLAN: s.vlan, Pool: s.pool,
+		ProviderURL: strings.TrimSuffix(s.providerURL, "/api2/json"),
+	}
+}
+
+// Apply creates or updates everything and writes the files.
+func (p *Session) Apply(ctx context.Context) error {
+	s := p.s
 	steps := []struct {
 		name string
 		fn   func(context.Context) error
@@ -260,8 +344,15 @@ func (s *session) run(ctx context.Context) error {
 			return err
 		}
 	}
-	s.printSummary()
 	return nil
+}
+
+// file is where init reads and writes path: under FileRoot when it is set.
+func (s *session) file(path string) string {
+	if s.o.FileRoot == "" {
+		return path
+	}
+	return filepath.Join(s.o.FileRoot, path)
 }
 
 func (s *session) setFileDefaults() {
@@ -296,7 +387,7 @@ func (s *session) checkVersion(ctx context.Context) error {
 		return fmt.Errorf("Proxmox VE %s is too old: init needs %d.%d or later", v, minMajor, minMinor)
 	}
 	s.major = major
-	s.ui.info("Proxmox VE %s", v)
+	s.ui.Info("Proxmox VE %s", v)
 	return nil
 }
 

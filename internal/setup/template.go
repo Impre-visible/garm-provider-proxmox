@@ -56,7 +56,7 @@ func (s *session) findTemplate(node string) (pve.Guest, bool) {
 
 func (s *session) ensureTemplate(ctx context.Context, node string) (int, error) {
 	name := s.image.Template
-	s.ui.step("Template %s on %s", name, node)
+	s.ui.Step("Template %s on %s", name, node)
 
 	old, hasOld := s.findTemplate(node)
 	for _, g := range s.guests {
@@ -69,7 +69,7 @@ func (s *session) ensureTemplate(ctx context.Context, node string) (int, error) 
 			return 0, fmt.Errorf("VM %d on %s is named %s but is not a template built by init: rename it", g.VMID, node, name)
 		case ours && (g.Name == name+"-build" || (g.Name == name && !g.Template)):
 			// Left over by an interrupted run.
-			s.ui.info("removing VM %d (%s), left over by an earlier run", g.VMID, g.Name)
+			s.ui.Info("removing VM %d (%s), left over by an earlier run", g.VMID, g.Name)
 			if err := s.destroy(ctx, node, g.VMID); err != nil {
 				return 0, err
 			}
@@ -77,14 +77,14 @@ func (s *session) ensureTemplate(ctx context.Context, node string) (int, error) 
 		case ours && g.Template && strings.HasPrefix(g.Name, name+"-old-"):
 			// Replaced by a rebuild: delete it once its last clone is gone.
 			if err := s.api.Delete(ctx, node, g.VMID); err == nil {
-				s.ui.info("removed the replaced template %s (VMID %d)", g.Name, g.VMID)
+				s.ui.Info("removed the replaced template %s (VMID %d)", g.Name, g.VMID)
 				delete(s.usedVMIDs, g.VMID)
 			}
 		}
 	}
 
 	if hasOld && !s.o.RebuildTemplate {
-		s.ui.info("already exists (VMID %d); use --rebuild-template to build it again", old.VMID)
+		s.ui.Info("already exists (VMID %d); use --rebuild-template to build it again", old.VMID)
 		return old.VMID, nil
 	}
 
@@ -102,9 +102,9 @@ func (s *session) ensureTemplate(ctx context.Context, node string) (int, error) 
 			if rerr := s.api.SetConfig(ctx, node, old.VMID, map[string]string{"name": renamed}, nil); rerr != nil {
 				return 0, fmt.Errorf("the new template is ready but the old one (VMID %d) could not be removed (%v) nor renamed: %w", old.VMID, err, rerr)
 			}
-			s.ui.info("the old template still has linked clones: renamed it %s; a later run removes it", renamed)
+			s.ui.Info("the old template still has linked clones: renamed it %s; a later run removes it", renamed)
 		} else {
-			s.ui.info("removed the old template (VMID %d)", old.VMID)
+			s.ui.Info("removed the old template (VMID %d)", old.VMID)
 		}
 	}
 	return vmid, nil
@@ -174,7 +174,7 @@ func (s *session) buildTemplate(ctx context.Context, node string, vmid int) erro
 	}
 	desc := fmt.Sprintf("GARM runner template built by garm-provider-proxmox init %s on %s.\n\nImage: %s\n%s: %s\nDocker: %s\n",
 		version.Version, s.env.Now().UTC().Format("2006-01-02"), s.image.URL, strings.ToUpper(s.image.SumAlgo), sum, docker)
-	s.ui.info("creating VM %d from %s", vmid, path.Base(s.image.URL))
+	s.ui.Info("creating VM %d from %s", vmid, path.Base(s.image.URL))
 	err = s.api.CreateVM(ctx, node, vmid, map[string]string{
 		"name":        name + "-build",
 		"description": desc,
@@ -201,12 +201,12 @@ func (s *session) buildTemplate(ctx context.Context, node string, vmid int) erro
 		return err
 	}
 
-	s.ui.info("booting VM %d once to install the packages; this takes a few minutes", vmid)
+	s.ui.Info("booting VM %d once to install the packages; this takes a few minutes", vmid)
 	if err := s.api.Start(ctx, node, vmid); err != nil {
 		return err
 	}
 	if err := s.waitForSetup(ctx, node, vmid); err != nil {
-		s.ui.warn("VM %d (%s-build) is kept so that you can look at it; the next run of init removes it", vmid, name)
+		s.ui.Warn("VM %d (%s-build) is kept so that you can look at it; the next run of init removes it", vmid, name)
 		return err
 	}
 
@@ -216,7 +216,7 @@ func (s *session) buildTemplate(ctx context.Context, node string, vmid int) erro
 	if err := s.api.ConvertToTemplate(ctx, node, vmid); err != nil {
 		return err
 	}
-	s.ui.info("template %s ready (VMID %d)", name, vmid)
+	s.ui.Info("template %s ready (VMID %d)", name, vmid)
 	return nil
 }
 
@@ -224,7 +224,7 @@ func (s *session) buildTemplate(ctx context.Context, node string, vmid int) erro
 // and returns its volume ID and checksum.
 func (s *session) downloadImage(ctx context.Context, node string) (volid, sum string, err error) {
 	if s.imageSum == "" {
-		s.ui.info("fetching the checksum of %s", path.Base(s.image.URL))
+		s.ui.Info("fetching the checksum of %s", path.Base(s.image.URL))
 		if s.imageSum, err = fetchChecksum(ctx, s.env.HTTPClient, s.image); err != nil {
 			return "", "", err
 		}
@@ -240,7 +240,7 @@ func (s *session) downloadImage(ctx context.Context, node string) (volid, sum st
 			s.removeVolume(node, volid) // left over by an earlier run, maybe outdated
 		}
 	}
-	s.ui.info("downloading %s on %s (checked with %s)", s.image.URL, node, s.image.SumAlgo)
+	s.ui.Info("downloading %s on %s (checked with %s)", s.image.URL, node, s.image.SumAlgo)
 	err = s.api.DownloadURL(ctx, node, s.isoStorage, pve.Download{
 		URL: s.image.URL, Content: "import", Filename: file,
 		Checksum: s.imageSum, ChecksumAlgorithm: s.image.SumAlgo,
@@ -256,7 +256,7 @@ func (s *session) removeVolume(node, volid string) {
 	defer cancel()
 	storage, _, _ := strings.Cut(volid, ":")
 	if err := s.api.DeleteVolume(ctx, node, storage, volid); err != nil && !pve.IsNotFound(err) {
-		s.ui.warn("could not remove %s: %v", volid, err)
+		s.ui.Warn("could not remove %s: %v", volid, err)
 	}
 }
 
@@ -289,13 +289,13 @@ func (s *session) waitForSetup(ctx context.Context, node string, vmid int) error
 			return err
 		}
 		if status == "stopped" {
-			s.ui.info("setup finished, VM %d powered off", vmid)
+			s.ui.Info("setup finished, VM %d powered off", vmid)
 			return nil
 		}
 		if content, err := s.api.AgentReadFile(ctx, node, vmid, setupStatusFile); err == nil {
 			st := strings.TrimSpace(content)
 			if st != last && st != "" {
-				s.ui.info("setup: %s", st)
+				s.ui.Info("setup: %s", st)
 				last = st
 			}
 			if strings.HasPrefix(st, "failed") {

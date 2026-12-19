@@ -27,6 +27,7 @@ import (
 	commonParams "github.com/cloudbase/garm-provider-common/params"
 
 	"github.com/Impre-visible/garm-provider-proxmox/internal/config"
+	"github.com/Impre-visible/garm-provider-proxmox/internal/install"
 	"github.com/Impre-visible/garm-provider-proxmox/internal/logging"
 	"github.com/Impre-visible/garm-provider-proxmox/internal/provider"
 	"github.com/Impre-visible/garm-provider-proxmox/internal/setup"
@@ -41,6 +42,9 @@ Usage:
   garm-provider-proxmox            run the operation named by GARM_COMMAND
   garm-provider-proxmox init       prepare Proxmox VE and write the config
                                    ("init --help" lists its flags)
+  garm-provider-proxmox install    install GARM and the provider in a
+                                   container of this Proxmox VE node
+                                   ("install --help" lists its flags)
   garm-provider-proxmox version    print the version
   garm-provider-proxmox help       print this help
 `
@@ -62,6 +66,16 @@ func run(args []string, stdout, stderr io.Writer) int {
 			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 			defer stop()
 			return setup.Main(ctx, args[1:], os.Stdin, stdout, stderr)
+		case "install":
+			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+			defer stop()
+			return install.Main(ctx, args[1:], os.Stdin, stdout, stderr)
+		case "garm-setup":
+			// Used by install inside the GARM container: reads a JSON
+			// request on stdin and configures GARM through its API.
+			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+			defer stop()
+			return install.SetupMain(ctx, os.Stdin, stdout, stderr)
 		default:
 			fmt.Fprintf(stderr, "unknown command %q\n\n%s", args[0], usage)
 			return 2
