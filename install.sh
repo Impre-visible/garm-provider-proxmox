@@ -15,7 +15,7 @@
 #
 #   bash -c "$(curl -fsSL .../install.sh)" install --vmid-range 16000-16999
 #
-# GPP_VERSION selects a release, for example v0.1.0 (default: the latest).
+# GPP_VERSION selects a release, for example 2026.12.0 (default: the latest).
 
 set -euo pipefail
 

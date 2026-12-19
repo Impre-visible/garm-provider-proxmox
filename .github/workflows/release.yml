@@ -3,10 +3,13 @@
 
 name: Release
 
+# Versions use CalVer: YEAR.MONTH.N, without a "v" and without a leading
+# zero in the month (2026.12.0, 2027.1.0). N counts the releases of the
+# month, from 0. Pre-releases add a suffix: 2026.12.0-rc.1.
 on:
   push:
     tags:
-      - "v*"
+      - "20[0-9][0-9].*"
 
 permissions:
   contents: write

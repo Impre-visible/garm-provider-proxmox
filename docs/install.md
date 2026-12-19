@@ -61,8 +61,9 @@ To pass flags, put them after the word `install`:
 bash -c "$(curl -fsSL https://raw.githubusercontent.com/Impre-visible/garm-provider-proxmox/HEAD/install.sh)" install --vmid-range 16000-16999
 ```
 
-`GPP_VERSION=v0.1.0 bash -c "$(curl ...)"` installs a given release instead
-of the latest one.
+`GPP_VERSION=2026.12.0 bash -c "$(curl ...)"` installs a given release
+instead of the latest one. Versions are dates: year, month, then a counter
+that starts at 0 each month.
 
 ## After the install
 

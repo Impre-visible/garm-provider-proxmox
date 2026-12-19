@@ -2,7 +2,9 @@
 # Copyright 2026 The garm-provider-proxmox Authors
 #
 # Release configuration of garm-provider-proxmox. The release workflow runs
-# it when a tag like v1.2.3 is pushed. Try it locally with:
+# it when a version tag is pushed. Versions use CalVer, YEAR.MONTH.N without
+# a "v" (2026.12.0, then 2026.12.1 or 2027.1.0), which is also valid semver.
+# A suffix makes a pre-release: 2026.12.0-rc.1. Try it locally with:
 #
 #   goreleaser release --snapshot --clean
 
@@ -24,7 +26,7 @@ builds:
     flags:
       - -trimpath
     ldflags:
-      - -s -w -X github.com/Impre-visible/garm-provider-proxmox/internal/version.Version=v{{ .Version }}
+      - -s -w -X github.com/Impre-visible/garm-provider-proxmox/internal/version.Version={{ .Version }}
     mod_timestamp: "{{ .CommitTimestamp }}"
 
 archives:
@@ -72,7 +74,7 @@ release:
   github:
     owner: Impre-visible
     name: garm-provider-proxmox
-  # Tags like v1.0.0-rc.1 make pre-releases.
+  # Tags like 2026.12.0-rc.1 make pre-releases.
   prerelease: auto
 
 changelog:
