@@ -125,13 +125,17 @@ webhook secret, which you need for GitHub.
 
 ## Managing GARM
 
+From the Proxmox node:
+
 ```bash
-pct enter <container VMID>
-garm-cli pool list
-garm-cli runner list
-garm-cli pool update <pool ID> --max-runners 8
-journalctl -u garm -f
+pct exec <container VMID> -- garm-cli pool list
+pct exec <container VMID> -- garm-cli runner list
+pct exec <container VMID> -- garm-cli pool update <pool ID> --max-runners 8
+pct exec <container VMID> -- journalctl -u garm -f
 ```
+
+Or open a shell in the container with `pct enter <container VMID>` and run
+the same commands without the `pct exec` part.
 
 The web interface is at `http://<container address>:9997/ui/`, user
 `admin`. Read the password with:

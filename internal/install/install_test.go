@@ -543,12 +543,18 @@ func TestInstall(t *testing.T) {
 	if tb.pct.restarts != 1 || tb.pct.starts != 0 {
 		t.Errorf("GARM restarts = %d, starts = %d", tb.pct.restarts, tb.pct.starts)
 	}
+	if !slices.ContainsFunc(tb.pct.calls, func(c string) bool {
+		return strings.Contains(c, "ln -sfn /usr/local/bin/garm-cli /usr/bin/garm-cli")
+	}) {
+		t.Error("no garm-cli link in /usr/bin, for pct exec")
+	}
 
 	// The summary tells what to do in GitHub.
 	out := tb.stdout.String()
 	for _, want := range []string{
 		"https://garm.example.com/webhooks/" + c.ID, webhookSecret, "runs-on: proxmox",
 		"http://" + ctAddress + ":9997", "Workflow jobs", "pct exec 7100 -- cat /etc/garm/admin-password",
+		"pct exec 7100 -- garm-cli runner list",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("the summary lacks %q:\n%s", want, out)

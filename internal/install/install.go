@@ -702,6 +702,9 @@ if [ ! -e /etc/ssl/certs/ca-certificates.crt ]; then
 fi
 id garm >/dev/null 2>&1 || useradd --system --home-dir ` + ctStateDir + ` --no-create-home --shell /usr/sbin/nologin garm
 install -d -m 0750 -o root -g garm ` + ctConfigDir + `
+# "pct exec" runs commands with PATH=/sbin:/bin:/usr/sbin:/usr/bin, so
+# that "pct exec ID -- garm-cli ..." works from the host.
+ln -sfn ` + ctGARMCLI + ` /usr/bin/garm-cli
 `
 	if _, err := i.sh(ctx, script); err != nil {
 		return fmt.Errorf("preparing container %d: %w", i.ct.vmid, err)
@@ -923,10 +926,11 @@ GARM and the GARM Proxmox Provider are installed.
 `, where, webhook, secret, runsOn)
 	}
 	fmt.Fprintf(out, `
-Manage GARM inside the container: pct enter %d, then for example
-"garm-cli pool list" or "garm-cli runner list".
+Manage GARM with garm-cli, from this node:
+  pct exec %d -- garm-cli runner list
+or inside the container (pct enter %d).
 Run install again at any time: it keeps what is already in place.
-`, ct.vmid)
+`, ct.vmid, ct.vmid)
 }
 
 // webhookSecretFile is where the webhook secret of an entity is kept in the
