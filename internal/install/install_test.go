@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/Impre-visible/garm-provider-proxmox/internal/config"
+	"github.com/Impre-visible/garm-provider-proxmox/internal/garm"
 	"github.com/Impre-visible/garm-provider-proxmox/internal/garmfake"
 	"github.com/Impre-visible/garm-provider-proxmox/internal/pve"
 	"github.com/Impre-visible/garm-provider-proxmox/internal/pvefake"
@@ -65,7 +66,8 @@ type testbed struct {
 	release *httptest.Server
 	github  *httptest.Server
 	// ghTokens maps the tokens that the fake GitHub knows to the
-	// repositories ("octo/hello") and organizations they can manage.
+	// repositories ("octo/hello") and organizations they can manage, or
+	// only see ("octo-org:read").
 	ghTokens map[string][]string
 	pveDir   string
 	tmp      string // TempDir of install
@@ -141,22 +143,34 @@ func newTestbed(t *testing.T) *testbed {
 	return tb
 }
 
-var reGitHubRunners = regexp.MustCompile(`^/(?:repos/([^/]+/[^/]+)|orgs/([^/]+))/actions/runners$`)
+var reGitHubRunners = regexp.MustCompile(`^/(?:repos/([^/]+/[^/]+)|orgs/([^/]+))/actions/runners(/registration-token)?$`)
 
-// serveGitHub plays the GitHub API endpoint that lists self-hosted runners.
+// ghRegistrationToken is what the fake GitHub returns as a runner
+// registration token: it must never be printed.
+const ghRegistrationToken = "AAAA-fake-registration-token"
+
+// serveGitHub plays the GitHub API endpoints that list self-hosted runners
+// and create a registration token.
 func (tb *testbed) serveGitHub(w http.ResponseWriter, r *http.Request) {
 	m := reGitHubRunners.FindStringSubmatch(r.URL.Path)
-	if r.Method != http.MethodGet || m == nil || r.Header.Get("X-GitHub-Api-Version") == "" || r.Header.Get("Accept") != "application/vnd.github+json" {
+	register := m != nil && m[3] != ""
+	if m == nil || (register && r.Method != http.MethodPost) || (!register && r.Method != http.MethodGet) ||
+		r.Header.Get("X-GitHub-Api-Version") == "" || r.Header.Get("Accept") != "application/vnd.github+json" {
 		http.Error(w, `{"message":"Not Found"}`, http.StatusNotFound)
 		return
 	}
 	target := m[1] + m[2]
 	allowed, ok := tb.ghTokens[strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")]
+	canWrite := slices.Contains(allowed, target)
+	canRead := canWrite || slices.Contains(allowed, target+":read")
 	switch {
 	case !ok:
 		http.Error(w, `{"message":"Bad credentials"}`, http.StatusUnauthorized)
-	case !slices.Contains(allowed, target):
+	case !canRead, register && !canWrite:
 		http.Error(w, `{"message":"Resource not accessible by personal access token"}`, http.StatusForbidden)
+	case register:
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte(`{"token":"` + ghRegistrationToken + `","expires_at":"2026-12-20T12:00:00Z"}`))
 	default:
 		_, _ = w.Write([]byte(`{"total_count":0,"runners":[]}`))
 	}
@@ -684,6 +698,19 @@ func TestInstallStoppedContainerAndNewOrg(t *testing.T) {
 		t.Fatalf("%s is left in the container: %v", ctStatusProgram, err)
 	}
 
+	// A token that can only read the runners of the organization.
+	const readOnlyToken = "test-read-only-token-not-a-real-one"
+	tb.ghTokens[readOnlyToken] = []string{"octo-org:read"}
+	tb.env[EnvGitHubToken] = readOnlyToken
+	err = tb.run(o)
+	if err == nil || !strings.Contains(err.Error(), "the token can see the self-hosted runners of the organization octo-org, but not add one (HTTP 403)") ||
+		!strings.Contains(err.Error(), "Read and write (not Read-only)") {
+		t.Fatalf("second install with a read-only token: %v", err)
+	}
+	if len(tb.garm.Credentials()) != 1 {
+		t.Fatal("a refused token was saved")
+	}
+
 	const orgToken = "test-org-token-not-a-real-one"
 	tb.ghTokens[orgToken] = []string{"octo-org"}
 	tb.env[EnvGitHubToken] = orgToken
@@ -704,7 +731,7 @@ func TestInstallStoppedContainerAndNewOrg(t *testing.T) {
 	if len(ents) != 2 || ents[1].Kind != "org" || ents[1].Name != "octo-org" || ents[1].Credentials != "github-octo-org" || ents[0].Credentials != CredentialsName {
 		t.Fatalf("entities = %+v", ents)
 	}
-	tb.noLeak(githubToken, orgToken)
+	tb.noLeak(githubToken, orgToken, readOnlyToken, ghRegistrationToken)
 	pools := tb.garm.Pools()
 	if len(pools) != 2 || !slices.Equal(pools[1].Tags, []string{"proxmox", "big"}) || pools[1].EntityID != ents[1].ID {
 		t.Fatalf("pools = %+v", pools)
@@ -1074,6 +1101,48 @@ func TestCheckers(t *testing.T) {
 	for s, ok := range map[string]bool{"https://garm.example.com": true, "http://10.0.0.5:9997/": true, "garm.example.com": false, "ftp://x": false} {
 		if (checkPublicURL(s) == nil) != ok {
 			t.Errorf("checkPublicURL(%q) = %v", s, checkPublicURL(s))
+		}
+	}
+}
+
+func TestCheckGitHubToken(t *testing.T) {
+	tb := newTestbed(t)
+	tb.ghTokens["read-only"] = []string{"octo/hello:read"}
+	i := &installer{}
+	i.env.HTTPClient = tb.github.Client()
+	repo := EntityRequest{Kind: garm.KindRepo, Owner: "octo", Name: "hello"}
+	org := EntityRequest{Kind: garm.KindOrg, Name: "octo-org"}
+	var unchecked errUnchecked
+	for _, c := range []struct {
+		name, token string
+		e           EntityRequest
+		want        string // "" for no error
+	}{
+		{"can manage", githubToken, repo, ""},
+		{"read-only", "read-only", repo, "the token can see the self-hosted runners of the repository octo/hello, but not add one (HTTP 403)"},
+		{"other owner", githubToken, org, "Organization permissions >"},
+		{"unknown token", "nope", repo, "GitHub refused the token (HTTP 401)"},
+	} {
+		err := i.checkGitHubToken(context.Background(), c.token, c.e)
+		if (c.want == "") != (err == nil) || (err != nil && !strings.Contains(err.Error(), c.want)) || errors.As(err, &unchecked) {
+			t.Errorf("%s: %v", c.name, err)
+		}
+	}
+
+	// GitHub could not answer: the check is skipped, not failed.
+	for name, h := range map[string]http.HandlerFunc{
+		"rate limit": func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("X-RateLimit-Remaining", "0")
+			w.WriteHeader(http.StatusForbidden)
+		},
+		"server error": func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusBadGateway) },
+	} {
+		srv := httptest.NewServer(h)
+		GitHubAPIURL = srv.URL
+		err := i.checkGitHubToken(context.Background(), githubToken, repo)
+		srv.Close()
+		if !errors.As(err, &unchecked) {
+			t.Errorf("%s: %v, want an unchecked error", name, err)
 		}
 	}
 }

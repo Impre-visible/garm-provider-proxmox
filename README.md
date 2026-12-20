@@ -95,7 +95,11 @@ In the commands below, replace `<ID>` with the VMID of the GARM container.
 Check the webhook first (next question). Then check the labels: GARM only
 picks a pool that has *every* label listed in `runs-on`. Use only your own
 labels, like `runs-on: proxmox`, not `[self-hosted, proxmox]`. List the
-pools and their labels with `pct exec <ID> -- garm-cli pool list`.
+pools and their labels with `pct exec <ID> -- garm-cli pool list`. Last,
+`pct exec <ID> -- garm-cli org show <organization>` (or `repo show
+<owner/name>`) lists GitHub errors under *Events*: `403 Resource not
+accessible` means the token lacks *Read and write*. Edit its permissions
+in GitHub: the token stays the same, nothing to reinstall.
 
 **The webhook shows a red mark in GitHub.**
 Open the webhook, then **Recent Deliveries**, to see the error. A timeout

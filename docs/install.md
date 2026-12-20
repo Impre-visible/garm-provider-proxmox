@@ -30,7 +30,8 @@ You need:
   the organization as its *Resource owner*. Some organizations must approve
   fine-grained tokens first (organization settings > Personal access tokens
   > Pending requests). Install checks the token with GitHub before it
-  changes anything.
+  changes anything: it asks for a runner registration token, as GARM
+  does. That token expires after an hour and is not kept.
 - About **1 GB of RAM** for the GARM container, plus the RAM of the
   runners (4 GB each with the default `small` size).
 
