@@ -857,3 +857,19 @@ func TestUserDataRunnerPath(t *testing.T) {
 		}
 	}
 }
+
+// While init rebuilds a template, a VM that is not a template yet may have
+// the template name: the provider clones the template that has it.
+func TestTemplateNameShared(t *testing.T) {
+	e := newEnv(t, "")
+	e.srv.AddVM(pvefake.VM{VMID: 7090, Node: "pve1", Status: "stopped", Config: map[string]string{"name": "garm-debian-13"}})
+	p := e.provider(t, nil)
+	inst, _ := p.CreateInstance(context.Background(), bootstrap("garm-shared"))
+	if inst.Status != commonParams.InstanceRunning {
+		t.Fatalf("fault %s", inst.ProviderFault)
+	}
+	vm, _ := e.vmNamed("garm-shared")
+	if !strings.Contains(vm.Config["scsi0"], "base-9000-disk-0") {
+		t.Fatalf("cloned from the wrong VM: %v", vm.Config)
+	}
+}

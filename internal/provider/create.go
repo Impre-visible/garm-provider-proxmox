@@ -226,18 +226,22 @@ func (p *Provider) userData(bootstrap commonParams.BootstrapInstance, specs Extr
 // choosePlacement finds the template and the node for a new VM. It prefers
 // the allowed online node with the most free memory.
 func (p *Provider) choosePlacement(ctx context.Context, guests []pve.Guest, ref string, allowed []string) (placement, error) {
-	var templates []pve.Guest
+	var templates, others []pve.Guest
 	vmid, byID := config.ParseVMID(ref)
 	for _, g := range guests {
 		if g.Type != "qemu" {
 			continue
 		}
 		if (byID && g.VMID == vmid) || (!byID && g.Name == ref) {
-			if !g.Template {
-				return placement{}, fmt.Errorf("VM %d (%s) is not a template: convert it to a template first", g.VMID, g.Name)
+			if g.Template {
+				templates = append(templates, g)
+			} else {
+				others = append(others, g)
 			}
-			templates = append(templates, g)
 		}
+	}
+	if len(templates) == 0 && len(others) > 0 {
+		return placement{}, fmt.Errorf("VM %d (%s) is not a template: convert it to a template first", others[0].VMID, others[0].Name)
 	}
 	if len(templates) == 0 {
 		return placement{}, fmt.Errorf("template %q not found (or the API token cannot see it)", ref)

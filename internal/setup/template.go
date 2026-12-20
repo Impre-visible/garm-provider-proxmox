@@ -96,12 +96,23 @@ func (s *session) ensureTemplate(ctx context.Context, node string) (int, error) 
 		return 0, err
 	}
 
+	// The provider finds the template by its name, so a template must have
+	// it at every moment, and nothing else: the new one, built as
+	// <name>-build, takes it once it is a template, then the old one gives
+	// it up. In between, the provider may clone either.
+	if err := s.api.SetConfig(ctx, node, vmid, map[string]string{"name": name}, nil); err != nil {
+		return 0, err
+	}
+	s.ui.Info("template %s ready (VMID %d)", name, vmid)
+	renamed := ""
+	if hasOld {
+		renamed = fmt.Sprintf("%s-old-%d", name, old.VMID)
+		if err := s.api.SetConfig(ctx, node, old.VMID, map[string]string{"name": renamed}, nil); err != nil {
+			return 0, fmt.Errorf("the new template (VMID %d) is ready but the old one (VMID %d) could not be renamed: %w", vmid, old.VMID, err)
+		}
+	}
 	if hasOld {
 		if err := s.api.Delete(ctx, node, old.VMID); err != nil {
-			renamed := fmt.Sprintf("%s-old-%d", name, old.VMID)
-			if rerr := s.api.SetConfig(ctx, node, old.VMID, map[string]string{"name": renamed}, nil); rerr != nil {
-				return 0, fmt.Errorf("the new template is ready but the old one (VMID %d) could not be removed (%w) nor renamed: %w", old.VMID, err, rerr)
-			}
 			s.ui.Info("the old template still has linked clones: renamed it %s; a later run removes it", renamed)
 		} else {
 			s.ui.Info("removed the old template (VMID %d)", old.VMID)
@@ -210,14 +221,11 @@ func (s *session) buildTemplate(ctx context.Context, node string, vmid int) erro
 		return err
 	}
 
-	if err := s.api.SetConfig(ctx, node, vmid, map[string]string{"name": name}, []string{"ide2"}); err != nil {
+	// Still named <name>-build: ensureTemplate gives it its name.
+	if err := s.api.SetConfig(ctx, node, vmid, nil, []string{"ide2"}); err != nil {
 		return err
 	}
-	if err := s.api.ConvertToTemplate(ctx, node, vmid); err != nil {
-		return err
-	}
-	s.ui.Info("template %s ready (VMID %d)", name, vmid)
-	return nil
+	return s.api.ConvertToTemplate(ctx, node, vmid)
 }
 
 // downloadImage makes node download the cloud image into the ISO storage

@@ -120,6 +120,9 @@ type Server struct {
 	// DownloadHook, when it returns data, replaces the download of url and
 	// its checksum check. Manual dry runs use it to avoid large downloads.
 	DownloadHook func(url string) []byte
+	// AfterRequest runs under the server lock after each request, with the
+	// request and every VM. Tests use it to check a state at every step.
+	AfterRequest func(request string, vms map[int]*VM)
 	// Appliances are the container templates that nodes can download.
 	Appliances []Appliance
 }
@@ -260,6 +263,9 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.log = append(s.log, r.Method+" "+path)
+	if s.AfterRequest != nil {
+		defer s.AfterRequest(r.Method+" "+path, s.vms)
+	}
 
 	if r.Method == http.MethodPost && path == "/access/ticket" {
 		s.ticket(w, r)

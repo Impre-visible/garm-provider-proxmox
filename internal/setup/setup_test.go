@@ -325,9 +325,31 @@ func TestRebuildTemplate(t *testing.T) {
 		"name": "garm-runner-1", "tags": "garm;garm-ctrl-abc", "scsi0": "VM-Thin:base-7099-disk-0/vm-7000-disk-0,size=8G",
 	}})
 
+	// The provider finds the template by its name: at every step of the
+	// rebuild, a template has it, and no VM that is not a template.
+	var bad []string
+	tb.srv.AfterRequest = func(req string, vms map[int]*pvefake.VM) {
+		templates, others := 0, 0
+		for _, vm := range vms {
+			switch {
+			case vm.Config["name"] != "garm-debian-13":
+			case vm.Template:
+				templates++
+			default:
+				others++
+			}
+		}
+		if templates == 0 || others > 0 {
+			bad = append(bad, fmt.Sprintf("after %s: %d templates and %d other VMs", req, templates, others))
+		}
+	}
 	rebuild := tb.options(func(o *Options) { o.RebuildTemplate = true })
 	if err := tb.run(rebuild, tb.env("", false)); err != nil {
 		t.Fatalf("rebuild: %v\n%s", err, tb.stderr.String())
+	}
+	tb.srv.AfterRequest = nil
+	if len(bad) > 0 {
+		t.Fatalf("the template name was not always held by a template, and only templates:\n%s", strings.Join(bad, "\n"))
 	}
 	newVM, _ := tb.srv.GetVM(7098)
 	oldVM, _ := tb.srv.GetVM(7099)
