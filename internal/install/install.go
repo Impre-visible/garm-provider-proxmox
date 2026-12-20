@@ -183,6 +183,7 @@ type installer struct {
 	creds     *Credentials
 	entity    *EntityRequest
 	pool      *garm.NewPool
+	poolKept  bool // the entity already has a Proxmox pool: pool is not used
 
 	result SetupResult
 }
@@ -545,6 +546,7 @@ func (i *installer) resolveGitHub(ctx context.Context) error {
 		n, _ := strconv.Atoi(answer)
 		maxRunners = uint(n)
 	}
+	i.poolKept = known
 	if i.o.MinIdleRunners > maxRunners {
 		return fmt.Errorf("--min-idle-runners (%d) is larger than the maximum number of runners (%d)", i.o.MinIdleRunners, maxRunners)
 	}
@@ -766,8 +768,12 @@ func (i *installer) confirm() error {
 			what = "organization"
 		}
 		i.ui.Info("Serves:           %s %s", what, i.entity)
-		i.ui.Info("Runner pool:      labels %s, up to %d runners, flavor %s, image %s",
-			strings.Join(i.pool.Tags, ","), i.pool.MaxRunners, i.pool.Flavor, i.pool.Image)
+		if i.poolKept {
+			i.ui.Info("Runner pool:      the existing one, unchanged (see garm-cli pool list)")
+		} else {
+			i.ui.Info("Runner pool:      labels %s, up to %d runners, flavor %s, image %s",
+				strings.Join(i.pool.Tags, ","), i.pool.MaxRunners, i.pool.Flavor, i.pool.Image)
+		}
 	}
 	if i.o.Yes {
 		return nil

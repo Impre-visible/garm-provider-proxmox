@@ -743,10 +743,15 @@ func TestInstallStoppedContainerAndNewOrg(t *testing.T) {
 		t.Fatalf("summary:\n%s", tb.stdout.String())
 	}
 
-	// Back to the repository: its own secret is shown.
+	// Back to the repository: its own secret is shown, and its pool is
+	// kept as it is.
 	tb.stdout.b.Reset()
-	if err := tb.run(tb.options()); err != nil {
+	tb.stderr.b.Reset()
+	if err := tb.run(tb.options(func(o *Options) { o.RunnerLabels = "ignored" })); err != nil {
 		t.Fatalf("third install: %v\n%s", err, tb.stderr.String())
+	}
+	if errOut := tb.stderr.String(); !strings.Contains(errOut, "Runner pool:      the existing one, unchanged") || strings.Contains(errOut, "ignored") {
+		t.Fatalf("plan:\n%s", errOut)
 	}
 	if out := tb.stdout.String(); !strings.Contains(out, ents[0].WebhookSecret) || strings.Contains(out, ents[1].WebhookSecret) {
 		t.Fatalf("the summary shows the wrong webhook secret:\n%s", out)
