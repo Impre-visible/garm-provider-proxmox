@@ -2,7 +2,8 @@
 
 `install.sh` sets up everything on a Proxmox VE node: the runner template,
 a small Debian container that runs GARM, and the connection to GitHub. At
-the end, it prints the 3 things to do on GitHub's side.
+the end, it prints the 3 things to do on GitHub's side. If you already run
+GARM, see the [manual install](manual-install.md) instead.
 
 ```text
 GitHub ──webhook──> your tunnel or reverse proxy ──> GARM (container) ──> garm-provider-proxmox ──> Proxmox API ──> runner VMs

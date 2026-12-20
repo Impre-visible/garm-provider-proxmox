@@ -5,12 +5,14 @@ package setup
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 
 	"github.com/Impre-visible/garm-provider-proxmox/internal/pve"
 )
@@ -269,7 +271,9 @@ func (s *session) ensureACLs(ctx context.Context) error {
 }
 
 // writeFileAtomic writes data to path through a temporary file, so that a
-// crash never leaves a half-written file.
+// crash never leaves a half-written file. A new file gets perm; an existing
+// one keeps its mode, owner and group, for example after
+// "chgrp garm" so that GARM can read it.
 func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
 	dir := filepath.Dir(path)
 	// The garm user must be able to reach the config file: the file
@@ -277,12 +281,25 @@ func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil { //nolint:gosec // see above
 		return err
 	}
+	old, err := os.Stat(path)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if old != nil {
+		perm = old.Mode().Perm()
+	}
 	f, err := os.CreateTemp(dir, "."+filepath.Base(path)+".tmp-*")
 	if err != nil {
 		return err
 	}
 	tmp := f.Name()
 	defer os.Remove(tmp)
+	if st, ok := sysStat(old); ok {
+		if err := f.Chown(int(st.Uid), int(st.Gid)); err != nil {
+			f.Close()
+			return fmt.Errorf("keeping the owner of %s: %w", path, err)
+		}
+	}
 	if err := f.Chmod(perm); err != nil {
 		f.Close()
 		return err
@@ -295,4 +312,13 @@ func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
 		return err
 	}
 	return os.Rename(tmp, path)
+}
+
+// sysStat returns the owner information of fi, when there is one.
+func sysStat(fi os.FileInfo) (*syscall.Stat_t, bool) {
+	if fi == nil {
+		return nil, false
+	}
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	return st, ok
 }

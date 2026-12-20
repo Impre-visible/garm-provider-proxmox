@@ -1,0 +1,52 @@
+name: Setup report
+description: Tell us that it works (or not) on your setup, to extend the table of tested versions.
+labels: ["setup report"]
+body:
+  - type: dropdown
+    id: result
+    attributes:
+      label: Does it work?
+      options:
+        - "Yes"
+        - Partly
+        - "No"
+    validations:
+      required: true
+
+  - type: input
+    id: provider-version
+    attributes:
+      label: Provider version
+      placeholder: "2026.12.0"
+    validations:
+      required: true
+
+  - type: input
+    id: pve-version
+    attributes:
+      label: Proxmox VE version
+      description: Output of `pveversion`.
+    validations:
+      required: true
+
+  - type: input
+    id: garm-version
+    attributes:
+      label: GARM version
+      placeholder: "v0.2.2"
+    validations:
+      required: true
+
+  - type: textarea
+    id: setup
+    attributes:
+      label: Setup
+      description: Single node or cluster (how many nodes), storage type, CPU, runner image, install method.
+    validations:
+      required: true
+
+  - type: textarea
+    id: notes
+    attributes:
+      label: Notes
+      description: What you tested, and anything that did not work. Remove secrets.

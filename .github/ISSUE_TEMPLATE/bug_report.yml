@@ -1,0 +1,90 @@
+name: Bug report
+description: Something does not work as the documentation says.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report. Before you paste anything, **remove tokens,
+        passwords and webhook secrets**: this issue is public.
+
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what happened instead.
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Run install.sh with ...
+        2. Queue a job with runs-on: ...
+        3. ...
+    validations:
+      required: true
+
+  - type: dropdown
+    id: install-method
+    attributes:
+      label: How did you install it?
+      options:
+        - One-command install (install.sh)
+        - Manual install, with init
+        - Manual install, without init
+    validations:
+      required: true
+
+  - type: input
+    id: provider-version
+    attributes:
+      label: Provider version
+      description: Output of `garm-provider-proxmox version`.
+      placeholder: "2026.12.0"
+    validations:
+      required: true
+
+  - type: input
+    id: pve-version
+    attributes:
+      label: Proxmox VE version
+      description: Output of `pveversion`.
+      placeholder: "pve-manager/9.1.2/..."
+    validations:
+      required: true
+
+  - type: input
+    id: garm-version
+    attributes:
+      label: GARM version
+      placeholder: "v0.2.2"
+    validations:
+      required: true
+
+  - type: textarea
+    id: setup
+    attributes:
+      label: Setup
+      description: Single node or cluster, storage type of the runner disks, network (bridge, VLAN, DHCP), runner image.
+      placeholder: "Single node, LVM-thin, vmbr0 with DHCP, debian-13"
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: |
+        The output of the command that failed, the GARM logs
+        (`journalctl -u garm -n 100`), or the runner details
+        (`garm-cli runner show <name>`). Secrets removed.
+      render: text
+
+  - type: checkboxes
+    id: secrets
+    attributes:
+      label: Before you submit
+      options:
+        - label: I removed tokens, passwords and webhook secrets from this report.
+          required: true

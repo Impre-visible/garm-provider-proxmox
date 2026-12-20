@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Security problem
+    url: https://github.com/Impre-visible/garm-provider-proxmox/security/advisories/new
+    about: Report vulnerabilities privately, not in a public issue.
+  - name: Problem with GARM itself
+    url: https://github.com/cloudbase/garm/issues
+    about: For GARM features or bugs that do not depend on Proxmox.
