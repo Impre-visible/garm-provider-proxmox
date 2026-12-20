@@ -5,7 +5,7 @@ go 1.26.0
 require (
 	github.com/BurntSushi/toml v1.6.0
 	github.com/cloudbase/garm-provider-common v0.1.11
-	github.com/diskfs/go-diskfs v1.9.3
+	github.com/diskfs/go-diskfs v1.9.6
 	github.com/invopop/jsonschema v0.14.0
 	github.com/luthermonson/go-proxmox v0.12.0
 	golang.org/x/crypto v0.62.0
