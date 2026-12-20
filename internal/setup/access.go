@@ -230,12 +230,16 @@ type grant struct {
 }
 
 func (s *session) grants() []grant {
+	zone := s.bridgeZone
+	if zone == "" {
+		zone = pve.LocalNetworkZone
+	}
 	g := []grant{
 		{"/pool/" + s.pool, roleProvider, true},
 		{"/storage/" + s.diskStorage.ID, roleDiskStorage, false},
 		{"/storage/" + s.isoStorage, roleISOStorage, false},
 		// Covers the VLAN sub-paths too.
-		{"/sdn/zones/localnetwork/" + s.bridge, roleSDNUser, true},
+		{"/sdn/zones/" + zone + "/" + s.bridge, roleSDNUser, true},
 	}
 	ids := make([]int, 0, len(s.templates))
 	for _, id := range s.templates {

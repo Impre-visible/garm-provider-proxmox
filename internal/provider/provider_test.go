@@ -282,6 +282,29 @@ func TestCreateInstanceRetriesOnVMIDConflict(t *testing.T) {
 	}
 }
 
+func TestCreateInstanceFallsBackToFullClone(t *testing.T) {
+	e := newEnv(t, "")
+	// The template is on LVM, which cannot hold linked clones, but the
+	// configuration still asks for them.
+	e.srv.AddStorage(pvefake.Storage{ID: "VM-Thin", Type: "lvm", Content: []string{"images"}})
+	p := e.provider(t, nil)
+
+	inst, err := p.CreateInstance(context.Background(), bootstrap("garm-lvm"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if inst.Status != commonParams.InstanceRunning {
+		t.Fatalf("status = %s, fault %s", inst.Status, inst.ProviderFault)
+	}
+	vm, ok := e.vmNamed("garm-lvm")
+	if !ok {
+		t.Fatal("VM not created")
+	}
+	if want := fmt.Sprintf("VM-Thin:vm-%d-disk-0,size=20G", vm.VMID); vm.Config["scsi0"] != want {
+		t.Fatalf("scsi0 = %q, want a full copy %q", vm.Config["scsi0"], want)
+	}
+}
+
 func TestCreateInstanceSkipsHiddenVMIDs(t *testing.T) {
 	e := newEnv(t, "")
 	e.cfg.VM.VMIDMin, e.cfg.VM.VMIDMax = 7000, 7002

@@ -582,6 +582,22 @@ func (s *Server) clone(w http.ResponseWriter, r *http.Request, src *VM) {
 		writeErr(w, http.StatusInternalServerError, "parameter 'storage' not allowed for linked clones")
 		return
 	}
+	if !full {
+		// Like qemu-server, refuse before creating anything.
+		for _, k := range slices.Sorted(maps.Keys(src.Config)) {
+			v := src.Config[k]
+			if !isDiskKey(k) || strings.Contains(v, "media=cdrom") {
+				continue
+			}
+			volid, _, _ := strings.Cut(v, ",")
+			storeID, _, _ := strings.Cut(volid, ":")
+			if st, ok := s.access.storages[storeID]; ok && !linkedCloneTypes[st.Type] {
+				writeErr(w, http.StatusInternalServerError,
+					fmt.Sprintf("Linked clone feature is not supported for '%s' (%s)", volid, k))
+				return
+			}
+		}
+	}
 	cfg := map[string]string{}
 	for k, v := range src.Config {
 		if k == "template" || k == "digest" {
@@ -764,6 +780,13 @@ func writeParamErr(w http.ResponseWriter, param, msg string) {
 func writeNoConfig(w http.ResponseWriter, node string, vmid int) {
 	writeErr(w, http.StatusInternalServerError,
 		fmt.Sprintf("Configuration file 'nodes/%s/qemu-server/%d.conf' does not exist", node, vmid))
+}
+
+// linkedCloneTypes are the storage types that can hold linked clones of a
+// template, as in pve-storage (volume_has_feature "clone" on a base volume).
+var linkedCloneTypes = map[string]bool{
+	"dir": true, "nfs": true, "cifs": true, "glusterfs": true, "btrfs": true,
+	"lvmthin": true, "zfspool": true, "zfs": true, "rbd": true,
 }
 
 var diskKeyRe = regexp.MustCompile(`^(ide|sata|scsi|virtio|efidisk|tpmstate)\d+$`)

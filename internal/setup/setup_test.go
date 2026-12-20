@@ -273,7 +273,7 @@ func TestLocalInit(t *testing.T) {
 	}
 	if cfg.Proxmox.TokenID != "garm@pve!provider" || cfg.Proxmox.CACertFile != o.CACertOut || cfg.VM.Template != "garm-debian-13" ||
 		cfg.VM.VMIDMin != 7000 || cfg.VM.VMIDMax != 7099 || cfg.VM.Pool != "garm-runners" || cfg.CloudInit.Storage != "garm-cloudinit" ||
-		!slices.Equal(cfg.VM.Nodes, []string{"pve1"}) || len(cfg.Flavors) != 3 {
+		!slices.Equal(cfg.VM.Nodes, []string{"pve1"}) || len(cfg.Flavors) != 3 || cfg.VM.CloneMode != config.CloneLinked {
 		t.Fatalf("config = %+v", cfg)
 	}
 	data, _ := os.ReadFile(o.ConfigFile)
@@ -352,6 +352,60 @@ func TestRebuildTemplate(t *testing.T) {
 	}
 	if !slices.ContainsFunc(tb.srv.ACLs(), func(a pvefake.ACL) bool { return a.Path == "/vms/7098" }) {
 		t.Fatal("no ACL for the new template")
+	}
+}
+
+func TestStorageWithoutLinkedClones(t *testing.T) {
+	tb := newTestbed(t)
+	tb.srv.AddStorage(pvefake.Storage{ID: "san", Type: "lvm", Content: []string{"images", "rootdir"}})
+	tb.srv.AddStorage(pvefake.Storage{ID: "lun", Type: "iscsi", Content: []string{"images"}})
+
+	// An iSCSI storage cannot receive a new disk.
+	err := tb.run(tb.options(func(o *Options) { o.DiskStorage = "lun" }), tb.env("", false))
+	if err == nil || !strings.Contains(err.Error(), `storage "lun" cannot hold VM disks`) {
+		t.Fatalf("error = %v", err)
+	}
+
+	// LVM holds the template, and the runners are full copies.
+	o := tb.options(func(o *Options) { o.DiskStorage = "san" })
+	if err := tb.run(o, tb.env("", false)); err != nil {
+		t.Fatalf("init: %v\n%s", err, tb.stderr.String())
+	}
+	cfg, err := config.Load(o.ConfigFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.VM.CloneMode != config.CloneFull {
+		t.Fatalf("clone_mode = %q, want full", cfg.VM.CloneMode)
+	}
+	if !strings.Contains(tb.stderr.String(), "san (lvm) cannot hold linked clones") {
+		t.Fatalf("the plan does not explain the full clones:\n%s", tb.stderr.String())
+	}
+}
+
+func TestSDNVNet(t *testing.T) {
+	tb := newTestbed(t)
+	tb.srv.AddVNet("runners", "lab")
+	o := tb.options(func(o *Options) { o.Bridge = "runners" })
+	if err := tb.run(o, tb.env("", false)); err != nil {
+		t.Fatalf("init: %v\n%s", err, tb.stderr.String())
+	}
+	want := pvefake.ACL{Path: "/sdn/zones/lab/runners", Type: "user", UGID: "garm@pve", Role: "PVESDNUser", Propagate: true}
+	acls := tb.srv.ACLs()
+	if !slices.Contains(acls, want) {
+		t.Fatalf("no SDN.Use on the VNet in its zone: %+v", acls)
+	}
+	for _, a := range acls {
+		if strings.HasPrefix(a.Path, "/sdn/zones/localnetwork/") {
+			t.Fatalf("permission on the wrong zone: %+v", a)
+		}
+	}
+	cfg, err := config.Load(o.ConfigFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.VM.Bridge != "runners" {
+		t.Fatalf("bridge = %q", cfg.VM.Bridge)
 	}
 }
 

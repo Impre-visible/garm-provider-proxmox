@@ -42,7 +42,7 @@ system trusts (for example one from Let's Encrypt).
 | `template`         | none           | Template (name or VMID) used when a GARM pool has the image `default`. |
 | `nodes`            | all online nodes | Nodes that may run runners. In a cluster, a new runner goes to the allowed node with the most free memory. |
 | `pool`             | none           | Proxmox resource pool that runner VMs are added to. It must exist. |
-| `clone_mode`       | `"linked"`     | `linked`: fast and small, the clone stays on the template storage. `full`: a full copy, on `storage` when set. |
+| `clone_mode`       | `"linked"`     | `linked`: fast and small, the clone stays on the template storage. `full`: a full copy, on `storage` when set. LVM (not LVM-thin) cannot hold linked clones: init writes `full` for it, and the provider makes a full copy when Proxmox refuses a linked clone. |
 | `storage`          | none           | Target storage of full clones. |
 | `bridge`           | none           | Bridge of the runner network card (`net0`). Empty keeps the template network settings. |
 | `vlan`             | `0`            | VLAN tag of `net0`. `0` means no tag. |

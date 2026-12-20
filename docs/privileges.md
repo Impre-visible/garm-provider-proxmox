@@ -122,7 +122,8 @@ need `Datastore.AllocateTemplate` or `Datastore.Allocate`. It needs
 Proxmox VE 8 and later check `SDN.Use` on the bridge of every network card a
 user creates or clones. Grant it on the bridge of the template and on the
 bridge set in `vm.bridge`. For an SDN VNet, use
-`/sdn/zones/<zone>/<vnet>` instead.
+`/sdn/zones/<zone>/<vnet>` instead: init finds the zone of the VNet and does
+it for you.
 
 ### Optional: node statistics (`/nodes`, `Sys.Audit`)
 

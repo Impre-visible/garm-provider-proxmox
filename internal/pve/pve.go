@@ -573,6 +573,13 @@ func IsVMIDConflict(err error) bool {
 	return strings.Contains(msg, "already exists") || strings.Contains(msg, "already in use")
 }
 
+// IsLinkedCloneUnsupported reports whether a clone failed because the
+// template disk is on a storage that cannot hold linked clones, like LVM.
+// Proxmox VE checks it before it creates anything.
+func IsLinkedCloneUnsupported(err error) bool {
+	return err != nil && strings.Contains(strings.ToLower(err.Error()), "linked clone feature is not supported")
+}
+
 // IsForbidden reports whether err is a permission error.
 func IsForbidden(err error) bool {
 	if err == nil {

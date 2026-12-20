@@ -311,6 +311,13 @@ func (p *Provider) cloneWithFreeVMID(ctx context.Context, guests []pve.Guest, pl
 		attempts++
 		spec.NewID = id
 		err = p.api.Clone(ctx, plc.srcNode, plc.srcVMID, spec)
+		if !spec.Full && pve.IsLinkedCloneUnsupported(err) {
+			// Proxmox refused before creating anything: copy instead.
+			p.log.Warn("the template storage cannot hold linked clones, using a full clone: "+
+				"set vm.clone_mode = \"full\" (init does it when you run it again)", "template_vmid", plc.srcVMID)
+			spec.Full = true
+			err = p.api.Clone(ctx, plc.srcNode, plc.srcVMID, spec)
+		}
 		if err == nil {
 			return id, nil
 		}

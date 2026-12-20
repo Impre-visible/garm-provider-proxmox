@@ -119,7 +119,8 @@ defaults. On a second run, it:
   still use it as linked clones, renamed `<template>-old-<VMID>` and deleted
   by a later run;
 - keeps your changes to `log_level`, `log_file`, `clone_mode`, `storage`
-  and the flavors in the configuration file.
+  and the flavors in the configuration file. On LVM storage, which cannot
+  hold linked clones, `clone_mode` is always `full`.
 
 ## Where the provider connects
 

@@ -354,17 +354,24 @@ func (c *Client) DownloadURL(ctx context.Context, node, storage string, d Downlo
 	return nil
 }
 
-// Bridge is a Linux or Open vSwitch bridge of a node.
+// Bridge is a Linux or Open vSwitch bridge, or an SDN VNet, of a node.
 type Bridge struct {
 	Name      string
 	Active    bool
 	VLANAware bool
+	// Zone is the SDN zone that permissions use: "localnetwork" for a
+	// bridge, the zone of the VNet for a VNet.
+	Zone string
 }
 
-// Bridges lists the bridges of node.
+// LocalNetworkZone is the SDN zone of the bridges that are not VNets.
+const LocalNetworkZone = "localnetwork"
+
+// Bridges lists the bridges and the SDN VNets of node.
 func (c *Client) Bridges(ctx context.Context, node string) ([]Bridge, error) {
 	var raw []struct {
 		Iface     string   `json:"iface"`
+		Type      string   `json:"type"`
 		Active    flexBool `json:"active"`
 		VLANAware flexBool `json:"bridge_vlan_aware"`
 	}
@@ -373,7 +380,17 @@ func (c *Client) Bridges(ctx context.Context, node string) ([]Bridge, error) {
 	}
 	out := make([]Bridge, 0, len(raw))
 	for _, b := range raw {
-		out = append(out, Bridge{Name: b.Iface, Active: bool(b.Active), VLANAware: bool(b.VLANAware)})
+		br := Bridge{Name: b.Iface, Active: bool(b.Active), VLANAware: bool(b.VLANAware), Zone: LocalNetworkZone}
+		if b.Type == "vnet" {
+			var vnet struct {
+				Zone string `json:"zone"`
+			}
+			if err := c.api.Get(ctx, "/cluster/sdn/vnets/"+url.PathEscape(b.Iface), &vnet); err != nil {
+				return nil, fmt.Errorf("reading the zone of SDN VNet %s: %w", b.Iface, err)
+			}
+			br.Zone = vnet.Zone
+		}
+		out = append(out, br)
 	}
 	slices.SortFunc(out, func(a, b Bridge) int { return strings.Compare(a.Name, b.Name) })
 	return out, nil

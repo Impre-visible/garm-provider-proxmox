@@ -53,6 +53,9 @@ func (s *session) providerConfig() config.Config {
 	v.Pool = s.pool
 	v.Bridge, v.VLAN = s.bridge, s.vlan
 	v.CrossNodeClone = s.crossNode
+	if !linkedClones(s.diskStorage.Type) {
+		v.CloneMode = config.CloneFull
+	}
 
 	if c.CloudInit.Method != config.CloudInitSnippet {
 		c.CloudInit.Method = config.CloudInitISO

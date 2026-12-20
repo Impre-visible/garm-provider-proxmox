@@ -251,7 +251,7 @@ func guestKind(g pve.Guest) string {
 func (s *session) resolveDiskStorage() error {
 	var candidates []string
 	for _, st := range s.storages {
-		if !slices.Contains(st.Content, "images") {
+		if !slices.Contains(st.Content, "images") || !canCreateDisks(st.Type) {
 			continue
 		}
 		onAll := true
@@ -287,6 +287,29 @@ func (s *session) resolveDiskStorage() error {
 	return nil
 }
 
+// canCreateDisks reports whether init can create the template disk on a
+// storage of this type. iSCSI and NVMe over Fabrics storages only give
+// access to existing LUNs.
+func canCreateDisks(storageType string) bool {
+	switch storageType {
+	case "iscsi", "iscsidirect", "nvmeof":
+		return false
+	}
+	return true
+}
+
+// linkedClones reports whether a storage type can hold linked clones of a
+// template, as in pve-storage (volume_has_feature "clone" on a base
+// volume). LVM cannot. Storage plugins that are not listed get full
+// clones, which work everywhere.
+func linkedClones(storageType string) bool {
+	switch storageType {
+	case "dir", "nfs", "cifs", "glusterfs", "btrfs", "lvmthin", "zfspool", "zfs", "rbd":
+		return true
+	}
+	return false
+}
+
 // existingTemplateStorage returns the storage of the template disk built by
 // an earlier run, if any.
 func (s *session) existingTemplateStorage() string {
@@ -314,6 +337,7 @@ func (s *session) existingTemplateStorage() string {
 // exist on every node.
 func (s *session) resolveNetwork(ctx context.Context, ex *config.Config) error {
 	var common []string
+	zones := map[string]string{}
 	for i, n := range s.nodes {
 		bridges, err := s.api.Bridges(ctx, n)
 		if err != nil {
@@ -322,6 +346,7 @@ func (s *session) resolveNetwork(ctx context.Context, ex *config.Config) error {
 		var names []string
 		for _, b := range bridges {
 			names = append(names, b.Name)
+			zones[b.Name] = b.Zone
 		}
 		if i == 0 {
 			common = names
@@ -347,6 +372,7 @@ func (s *session) resolveNetwork(ctx context.Context, ex *config.Config) error {
 		return err
 	}
 	s.bridge = answer
+	s.bridgeZone = zones[answer]
 
 	vlan := ex.VM.VLAN
 	if s.o.VLAN != 0 {
@@ -430,6 +456,9 @@ func (s *session) plan() {
 		docker = "without Docker"
 	}
 	s.ui.Info("Template:         %s from %s, %s, on %s", s.image.Template, s.image.Name, docker, s.diskStorage.ID)
+	if !linkedClones(s.diskStorage.Type) {
+		s.ui.Info("Runner disks:     full copies: %s (%s) cannot hold linked clones", s.diskStorage.ID, s.diskStorage.Type)
+	}
 	net := s.bridge
 	if s.vlan != 0 {
 		net += fmt.Sprintf(" (VLAN %d)", s.vlan)

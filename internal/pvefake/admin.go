@@ -53,6 +53,7 @@ type accessState struct {
 	acls      []ACL
 	pools     map[string]bool
 	storages  map[string]*Storage
+	vnets     map[string]string // SDN VNet -> zone
 }
 
 func newAccessState() accessState {
@@ -71,6 +72,7 @@ func newAccessState() accessState {
 		special:  map[string]bool{"Administrator": true, "PVETemplateUser": true, "PVESDNUser": true},
 		pools:    map[string]bool{},
 		storages: map[string]*Storage{},
+		vnets:    map[string]string{},
 	}
 }
 
@@ -129,6 +131,13 @@ func (s *Server) AddStorage(st Storage) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.access.storages[st.ID] = &st
+}
+
+// AddVNet adds an SDN VNet in zone. Every node lists it as a bridge.
+func (s *Server) AddVNet(vnet, zone string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.access.vnets[vnet] = zone
 }
 
 // GetStorage returns a copy of a storage definition.
@@ -228,6 +237,7 @@ var (
 	reStorageID = regexp.MustCompile(`^/storage/([^/]+)$`)
 	reNodeStor  = regexp.MustCompile(`^/nodes/([^/]+)/storage$`)
 	reNodeNet   = regexp.MustCompile(`^/nodes/([^/]+)/network$`)
+	reVNet      = regexp.MustCompile(`^/cluster/sdn/vnets/([^/]+)$`)
 	reNodeQemu  = regexp.MustCompile(`^/nodes/([^/]+)/qemu$`)
 )
 
@@ -397,7 +407,19 @@ func (s *Server) serveAdmin(w http.ResponseWriter, r *http.Request, path string)
 		for _, b := range bridges {
 			out = append(out, map[string]any{"iface": b, "type": "bridge", "active": 1})
 		}
+		// Like type=any_bridge: the VNets come with no zone.
+		for _, v := range slices.Sorted(maps.Keys(s.access.vnets)) {
+			out = append(out, map[string]any{"iface": v, "type": "vnet", "active": "1"})
+		}
 		writeData(w, out)
+	case get && reVNet.MatchString(path):
+		vnet := reVNet.FindStringSubmatch(path)[1]
+		zone, ok := s.access.vnets[vnet]
+		if !ok {
+			writeErr(w, http.StatusInternalServerError, fmt.Sprintf("sdn vnet '%s' does not exist", vnet))
+			return true
+		}
+		writeData(w, map[string]any{"vnet": vnet, "zone": zone, "type": "vnet"})
 	case get && path == "/cluster/status":
 		out := []map[string]any{{"type": "cluster", "name": "fake", "nodes": len(s.nodes)}}
 		names := slices.Sorted(maps.Keys(s.nodes))

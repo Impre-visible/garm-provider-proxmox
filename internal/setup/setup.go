@@ -202,6 +202,7 @@ type session struct {
 	image       Image
 	docker      bool
 	diskStorage pve.StorageConfig
+	bridgeZone  string // SDN zone of the bridge, for its permission
 	bridge      string
 	vlan        int
 	pool        string
