@@ -8,6 +8,7 @@ package pvefake
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -141,13 +142,13 @@ func New(tokenID, tokenSecret string, nodes ...string) *Server {
 	}
 	s.Server = httptest.NewUnstartedServer(http.HandlerFunc(s.serve))
 	// Clients that refuse the self-signed certificate are expected.
-	s.Server.Config.ErrorLog = log.New(io.Discard, "", 0)
-	s.Server.StartTLS()
+	s.Config.ErrorLog = log.New(io.Discard, "", 0)
+	s.StartTLS()
 	return s
 }
 
 // URL returns the API base URL.
-func (s *Server) APIURL() string { return s.Server.URL + "/api2/json" }
+func (s *Server) APIURL() string { return s.URL + "/api2/json" }
 
 // AddNode adds or replaces a node.
 func (s *Server) AddNode(n Node) {
@@ -719,7 +720,7 @@ func readUpload(r *http.Request) (content, filename string, data []byte, err err
 	mr := multipart.NewReader(r.Body, params["boundary"])
 	for {
 		part, err := mr.NextPart()
-		if err == io.EOF {
+		if errors.Is(err, io.EOF) {
 			break
 		}
 		if err != nil {

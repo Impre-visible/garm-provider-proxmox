@@ -218,10 +218,10 @@ func Run(ctx context.Context, o Options, env Env) error {
 	so.APIURL, so.AdminTokenID, so.AdminUser = "", "", ""
 
 	sess, err := setup.Connect(ctx, so, env.Env)
-	defer sess.Close()
 	if err != nil {
 		return err
 	}
+	defer sess.Close()
 	if !sess.Local() {
 		return errors.New("install must run as root on a Proxmox VE node")
 	}
@@ -685,7 +685,7 @@ func (i *installer) confirm() error {
 		return err
 	}
 	if !ok {
-		return errors.New("cancelled")
+		return errors.New("canceled")
 	}
 	return nil
 }

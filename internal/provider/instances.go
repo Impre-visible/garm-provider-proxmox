@@ -78,7 +78,7 @@ func (p *Provider) DeleteInstance(ctx context.Context, instance string) error {
 	targets := p.ownedByName(guests, instance)
 	if len(targets) == 0 {
 		// A creation interrupted between the clone and the tagging leaves
-		// an untagged VM. It is recognised by its description.
+		// an untagged VM. It is recognized by its description.
 		targets = p.untaggedLeftovers(ctx, guests, instance)
 	}
 	if len(targets) == 0 {

@@ -271,7 +271,7 @@ func (c *Client) Guests(ctx context.Context) ([]Guest, error) {
 			continue
 		}
 		out = append(out, Guest{
-			VMID:     int(r.VMID),
+			VMID:     int(r.VMID), //nolint:gosec // VMIDs stay below 1e9
 			Type:     r.Type,
 			Name:     r.Name,
 			Node:     r.Node,

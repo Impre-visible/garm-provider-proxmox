@@ -5,7 +5,6 @@ package provider
 
 import (
 	"fmt"
-	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -15,8 +14,6 @@ import (
 
 // Helpers that read and write Proxmox "property strings" such as
 // "virtio=BC:24:11:00:00:01,bridge=vmbr0,firewall=1".
-
-var diskKeyRe = regexp.MustCompile(`^(ide|sata|scsi|virtio)\d+$`)
 
 // property returns the value of key in a property string. The first
 // element, which may have no key (for example the volume of a disk), is

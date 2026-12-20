@@ -93,7 +93,7 @@ func (w *SnippetWriter) run(ctx context.Context, node, cmd string, stdin []byte)
 	if err != nil {
 		return fmt.Errorf("connecting to %s: %w", addr, err)
 	}
-	// Abort the SSH handshake and command if ctx is cancelled.
+	// Abort the SSH handshake and command if ctx is canceled.
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer stop()
 

@@ -37,7 +37,7 @@ func MetaData(instanceID, hostname string) string {
 	return fmt.Sprintf("instance-id: %s\nlocal-hostname: %s\n", instanceID, hostname)
 }
 
-// NoCloudISO returns an ISO 9660 image labelled "cidata" that holds the
+// NoCloudISO returns an ISO 9660 image labeled "cidata" that holds the
 // user-data and meta-data files (and network-config if it is not empty).
 //
 // The image is built in a private temporary directory that is removed

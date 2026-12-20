@@ -154,7 +154,7 @@ func (p *Provider) createInstance(ctx context.Context, bootstrap commonParams.Bo
 		defer cancel()
 		if cerr := p.destroy(cctx, plc.node, vmid, name); cerr != nil {
 			log.Error("cleanup of the failed VM failed: remove it by hand", "error", cerr)
-			return nil, fmt.Errorf("%w (cleanup of VM %d also failed: %v)", err, vmid, cerr)
+			return nil, fmt.Errorf("%w (cleanup of VM %d also failed: %w)", err, vmid, cerr)
 		}
 		log.Info("failed VM removed")
 		return nil, err

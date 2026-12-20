@@ -223,10 +223,10 @@ type session struct {
 // Run runs init.
 func Run(ctx context.Context, o Options, env Env) error {
 	p, err := Connect(ctx, o, env)
-	defer p.Close()
 	if err != nil {
 		return err
 	}
+	defer p.Close()
 	if err := p.Resolve(ctx); err != nil {
 		return err
 	}
@@ -259,19 +259,18 @@ func Connect(ctx context.Context, o Options, env Env) (*Session, error) {
 	}
 	s := &session{o: o, env: env, ui: u}
 	s.setFileDefaults()
-	p := &Session{s: s, cleanup: func() {}}
 	cleanup, err := s.connect(ctx)
-	p.cleanup = cleanup
+	if err == nil {
+		err = s.checkVersion(ctx)
+	}
+	if err == nil {
+		err = s.discover(ctx)
+	}
 	if err != nil {
-		return p, err
+		cleanup()
+		return nil, err
 	}
-	if err := s.checkVersion(ctx); err != nil {
-		return p, err
-	}
-	if err := s.discover(ctx); err != nil {
-		return p, err
-	}
-	return p, nil
+	return &Session{s: s, cleanup: cleanup}, nil
 }
 
 // Close ends the session: in local mode it deletes the temporary API token.
@@ -384,7 +383,7 @@ func (s *session) checkVersion(ctx context.Context) error {
 		return fmt.Errorf("unexpected Proxmox VE version %q", v)
 	}
 	if major < minMajor || (major == minMajor && minor < minMinor) {
-		return fmt.Errorf("Proxmox VE %s is too old: init needs %d.%d or later", v, minMajor, minMinor)
+		return fmt.Errorf("init needs Proxmox VE %d.%d or later, this is %s", minMajor, minMinor, v)
 	}
 	s.major = major
 	s.ui.Info("Proxmox VE %s", v)

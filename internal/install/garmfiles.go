@@ -64,7 +64,7 @@ func (i *installer) downloadGARM(ctx context.Context, version, dir string) (garm
 			return "", "", fmt.Errorf("%s: %w", archive, err)
 		}
 		p := filepath.Join(dir, name)
-		if err := os.WriteFile(p, bin, 0o755); err != nil {
+		if err := os.WriteFile(p, bin, 0o755); err != nil { //nolint:gosec // an executable
 			return "", "", err
 		}
 		paths[name] = p

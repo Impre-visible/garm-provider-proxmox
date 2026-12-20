@@ -415,7 +415,7 @@ func (s *session) confirm() error {
 		return err
 	}
 	if !ok {
-		return errors.New("cancelled")
+		return errors.New("canceled")
 	}
 	return nil
 }

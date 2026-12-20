@@ -12,7 +12,7 @@
 //   - The provider never changes or deletes a VM outside the configured VMID
 //     range, and never touches a VM in that range that is not tagged with
 //     its controller ID. The only exception is a VM whose creation was
-//     interrupted before it could be tagged: it is recognised by the
+//     interrupted before it could be tagged: it is recognized by the
 //     controller ID that the clone call writes into its description.
 package provider
 
@@ -55,7 +55,7 @@ const (
 )
 
 // cleanupTimeout bounds the cleanup of a failed creation. It uses its own
-// context so that cleanup still runs after the caller context is cancelled.
+// context so that cleanup still runs after the caller context is canceled.
 var cleanupTimeout = 5 * time.Minute
 
 var tagInvalidRe = regexp.MustCompile(`[^a-z0-9_\-+.]`)

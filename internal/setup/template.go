@@ -100,7 +100,7 @@ func (s *session) ensureTemplate(ctx context.Context, node string) (int, error) 
 		if err := s.api.Delete(ctx, node, old.VMID); err != nil {
 			renamed := fmt.Sprintf("%s-old-%d", name, old.VMID)
 			if rerr := s.api.SetConfig(ctx, node, old.VMID, map[string]string{"name": renamed}, nil); rerr != nil {
-				return 0, fmt.Errorf("the new template is ready but the old one (VMID %d) could not be removed (%v) nor renamed: %w", old.VMID, err, rerr)
+				return 0, fmt.Errorf("the new template is ready but the old one (VMID %d) could not be removed (%w) nor renamed: %w", old.VMID, err, rerr)
 			}
 			s.ui.Info("the old template still has linked clones: renamed it %s; a later run removes it", renamed)
 		} else {

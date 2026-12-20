@@ -1,0 +1,36 @@
+# Configuration for golangci-lint v2: https://golangci-lint.run/
+version: "2"
+
+linters:
+  # errcheck, govet, ineffassign, staticcheck and unused, plus these:
+  enable:
+    - bodyclose
+    - copyloopvar
+    - errorlint
+    - gosec
+    - misspell
+    - nolintlint
+    - unconvert
+    - usestdlibvars
+  settings:
+    gosec:
+      excludes:
+        - G101 # flags names like GPP_GITHUB_TOKEN; secret scanning covers real ones
+        - G104 # unhandled errors: errcheck already reports them
+        - G204 # running pct, qm and garm-cli is the job; never through a shell
+        - G304 # reading the files that the administrator names is the job
+    misspell:
+      locale: US
+  exclusions:
+    presets:
+      - std-error-handling
+    rules:
+      # Tests write fixtures, run fake commands and embed throwaway keys.
+      - path: _test\.go
+        linters:
+          - gosec
+
+formatters:
+  enable:
+    - gofmt
+    - goimports

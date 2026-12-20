@@ -103,7 +103,7 @@ func runProvider(ctx context.Context, stdout, stderr io.Writer) int {
 	if err != nil {
 		return failEarly(command, bootstrap, err, stdout, stderr)
 	}
-	defer closeLog()
+	defer func() { _ = closeLog() }()
 	log = log.With("controller_id", env.ControllerID)
 	log.Debug("running command", "command", command, "version", version.Version, "interface_version", env.InterfaceVersion)
 

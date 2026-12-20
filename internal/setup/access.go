@@ -272,7 +272,9 @@ func (s *session) ensureACLs(ctx context.Context) error {
 // crash never leaves a half-written file.
 func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
 	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	// The garm user must be able to reach the config file: the file
+	// itself, not the directory, keeps secrets private.
+	if err := os.MkdirAll(dir, 0o755); err != nil { //nolint:gosec // see above
 		return err
 	}
 	f, err := os.CreateTemp(dir, "."+filepath.Base(path)+".tmp-*")

@@ -503,7 +503,9 @@ func TestStartStop(t *testing.T) {
 	e := newEnv(t, "")
 	p := e.provider(t, nil)
 	ctx := context.Background()
-	p.CreateInstance(ctx, bootstrap("garm-ss"))
+	if _, err := p.CreateInstance(ctx, bootstrap("garm-ss")); err != nil {
+		t.Fatal(err)
+	}
 	if err := p.Stop(ctx, "garm-ss", false); err != nil {
 		t.Fatal(err)
 	}
@@ -556,7 +558,9 @@ func TestDeleteRightAfterCreate(t *testing.T) {
 	e := newEnv(t, "")
 	p := e.provider(t, nil)
 	ctx := context.Background()
-	p.CreateInstance(ctx, bootstrap("garm-quick"))
+	if _, err := p.CreateInstance(ctx, bootstrap("garm-quick")); err != nil {
+		t.Fatal(err)
+	}
 	if err := p.DeleteInstance(ctx, "garm-quick"); err != nil {
 		t.Fatal(err)
 	}
@@ -654,7 +658,9 @@ func TestPlacement(t *testing.T) {
 		e := newEnv(t, "", "pve1", "pve2")
 		e.srv.AddNode(pvefake.Node{Name: "pve2", Online: true, Mem: 0, MaxMem: 1 << 40})
 		p := e.provider(t, nil)
-		p.CreateInstance(context.Background(), bootstrap("garm-p1"))
+		if _, err := p.CreateInstance(context.Background(), bootstrap("garm-p1")); err != nil {
+			t.Fatal(err)
+		}
 		if vm, _ := e.vmNamed("garm-p1"); vm.Node != "pve1" {
 			t.Fatalf("node = %s, want pve1 (the only node with the template)", vm.Node)
 		}
@@ -688,7 +694,9 @@ func TestPlacement(t *testing.T) {
 		tmpl.VMID, tmpl.Node = 9001, "pve2"
 		e.srv.AddVM(tmpl)
 		p := e.provider(t, nil)
-		p.CreateInstance(context.Background(), bootstrap("garm-p4"))
+		if _, err := p.CreateInstance(context.Background(), bootstrap("garm-p4")); err != nil {
+			t.Fatal(err)
+		}
 		if vm, _ := e.vmNamed("garm-p4"); vm.Node != "pve2" {
 			t.Fatalf("node = %s, want pve2 (most free memory)", vm.Node)
 		}
