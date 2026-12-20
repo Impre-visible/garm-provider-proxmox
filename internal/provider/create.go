@@ -5,8 +5,10 @@ package provider
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math/rand/v2"
 	"regexp"
 	"slices"
@@ -173,12 +175,43 @@ func (p *Provider) createInstance(ctx context.Context, bootstrap commonParams.Bo
 	}, nil
 }
 
+// runnerPathScript runs as root before the runner is installed. The runner
+// keeps, for every job, the PATH of its install script: a login shell of
+// the runner user. On Debian, that PATH has no sbin folder, and has
+// ~/.local/bin only when that folder exists, which it does not on a new VM.
+// GitHub-hosted runners have all of them and ~/.cargo/bin: workflows install
+// tools in the user folders, and run programs such as nft from sbin.
+const (
+	runnerPathScriptName = "00-garm-provider-proxmox-path"
+	runnerPathProfile    = "/etc/profile.d/garm-runner-path.sh"
+	runnerPathScript     = `#!/bin/sh
+# Written by garm-provider-proxmox: the PATH folders that GitHub-hosted
+# runners have.
+cat >` + runnerPathProfile + ` <<'END'
+PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
+for d in /usr/local/sbin /usr/sbin /sbin; do
+	case ":$PATH:" in *":$d:"*) ;; *) PATH="$PATH:$d" ;; esac
+done
+unset d
+END
+`
+)
+
 // userData renders the cloud-init user data with garm-provider-common, like
 // the official providers do.
 func (p *Provider) userData(bootstrap commonParams.BootstrapInstance, specs ExtraSpecs) (string, error) {
 	tools, err := commonUtil.GetTools(bootstrap.OSType, bootstrap.OSArch, bootstrap.Tools)
 	if err != nil {
 		return "", fmt.Errorf("selecting the runner download: %w", err)
+	}
+	// The pre-install scripts of the pool run after this one, and replace
+	// it if they use its name.
+	cc := specs.CloudConfigSpec
+	scripts := map[string][]byte{runnerPathScriptName: []byte(runnerPathScript)}
+	maps.Copy(scripts, cc.PreInstallScripts)
+	cc.PreInstallScripts = scripts
+	if bootstrap.ExtraSpecs, err = json.Marshal(cc); err != nil {
+		return "", err
 	}
 	bootstrap.UserDataOptions.DisableUpdatesOnBoot = specs.DisableUpdates
 	bootstrap.UserDataOptions.ExtraPackages = specs.ExtraPackages

@@ -10,6 +10,8 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -800,4 +802,58 @@ func (e *env) vmidOf(t *testing.T, name string) int {
 	}
 	t.Fatalf("no VM named %s", name)
 	return 0
+}
+
+// The runner keeps the PATH of its install script for every job: the user
+// data must put ~/.local/bin and ~/.cargo/bin in it first, as on
+// GitHub-hosted runners, and keep the pre-install scripts of the pool.
+func TestUserDataRunnerPath(t *testing.T) {
+	e := newEnv(t, "")
+	p := e.provider(t, nil)
+	b := bootstrap("garm-path")
+	mine := base64.StdEncoding.EncodeToString([]byte("#!/bin/sh\necho mine\n"))
+	b.ExtraSpecs = json.RawMessage(`{"pre_install_scripts": {"10-mine": "` + mine + `"}}`)
+	if inst, _ := p.CreateInstance(context.Background(), b); inst.Status != commonParams.InstanceRunning {
+		t.Fatalf("fault %s", inst.ProviderFault)
+	}
+	iso, _ := e.srv.Volume("local:iso/garm-path-cidata.iso")
+	raw, _ := cloudinit.ReadISOFile(iso, "user-data")
+	ud := string(raw)
+	order := []string{"/garm-pre-install/" + runnerPathScriptName, "/garm-pre-install/10-mine", "su -l -c /install_runner.sh"}
+	last := -1
+	for _, s := range order {
+		i := strings.LastIndex(ud, "- "+s)
+		if i < 0 || i < last {
+			t.Fatalf("runcmd lacks %q or runs it out of order:\n%s", s, ud)
+		}
+		last = i
+	}
+	for _, s := range []string{base64.StdEncoding.EncodeToString([]byte(runnerPathScript)), mine} {
+		if !strings.Contains(ud, s) {
+			t.Fatalf("user-data lacks a pre-install script:\n%s", ud)
+		}
+	}
+
+	// Run the script, writing the profile file elsewhere, then source that
+	// file as a login shell of the runner would.
+	dir := t.TempDir()
+	profile := filepath.Join(dir, "garm-runner-path.sh")
+	script := strings.ReplaceAll(runnerPathScript, runnerPathProfile, profile)
+	if out, err := exec.Command("sh", "-c", script).CombinedOutput(); err != nil {
+		t.Fatalf("script: %v\n%s", err, out)
+	}
+	for _, c := range []struct{ before, want string }{
+		// The PATH that Debian gives a user.
+		{"/usr/local/bin:/usr/bin:/bin:/usr/games", "/home/runner/.local/bin:/home/runner/.cargo/bin:/usr/local/bin:/usr/bin:/bin:/usr/games:/usr/local/sbin:/usr/sbin:/sbin"},
+		// sbin folders already there are not added twice.
+		{"/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "/home/runner/.local/bin:/home/runner/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"},
+	} {
+		out, err := exec.Command("sh", "-c", `HOME=/home/runner; PATH="$2"; . "$1"; echo "$PATH"; echo "d=${d:-unset}"`, "sh", profile, c.before).Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.TrimSpace(string(out)); got != c.want+"\nd=unset" {
+			t.Fatalf("PATH %q became %q", c.before, got)
+		}
+	}
 }

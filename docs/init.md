@@ -34,13 +34,16 @@ cloud-init installs:
 - `qemu-guest-agent`, so Proxmox can see the VM IP address;
 - the latest updates;
 - the GitHub Actions runner dependencies (`curl`, `tar`, `git`, `jq`,
-  `libicu`, ...);
+  `libicu`, ...) and build tools (`build-essential`, `pkg-config`);
 - Docker CE from download.docker.com, unless you pass `--no-docker`.
 
 Then the VM powers off and init turns it into a template. This takes about
 5 minutes and uses 2 GB of RAM while it runs. The template uses the CPU type
 `x86-64-v2-AES`, so runners work on any 64-bit CPU from about 2010 on, even
 without AVX.
+
+[The runner VMs](runners.md) lists what runners have, and what workflows
+written for GitHub-hosted runners may need to add.
 
 | `--image`           | Template name        |
 | ------------------- | -------------------- |

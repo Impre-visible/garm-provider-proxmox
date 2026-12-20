@@ -174,7 +174,11 @@ apt_get -y full-upgrade || fail "upgrading packages"
 
 step "installing tools and runner dependencies"
 icu=$(apt-cache pkgnames libicu | grep -E '^libicu[0-9]+$' | sort -V | tail -n 1)
+# build-essential, pkg-config, xz-utils and zstd: GitHub-hosted runners have
+# them, and toolchains that workflows install (Rust, Go with cgo, node-gyp,
+# Python wheels) need a C compiler.
 apt_get install -y --no-install-recommends ca-certificates curl git jq tar unzip zip gnupg sudo \
+	build-essential pkg-config xz-utils zstd \
 	libkrb5-3 zlib1g $icu $(pick liblttng-ust1t64 liblttng-ust1 liblttng-ust0) $(pick libssl3t64 libssl3) ||
 	fail "installing tools and runner dependencies"
 

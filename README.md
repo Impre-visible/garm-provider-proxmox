@@ -71,6 +71,8 @@ repositories you trust. See [SECURITY.md](SECURITY.md).
   you already run.
 - [Set up Proxmox with `init`](docs/init.md): the role, user, API token and
   template.
+- [The runner VMs](docs/runners.md): what they have, and what to change in
+  a workflow written for `ubuntu-latest`.
 - [Configuration reference](docs/configuration.md) and an
   [example configuration](examples/garm-provider-proxmox.toml).
 - [Required Proxmox privileges](docs/privileges.md), with the `pveum`
