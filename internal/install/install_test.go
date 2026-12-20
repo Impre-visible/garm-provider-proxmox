@@ -543,10 +543,11 @@ func TestInstall(t *testing.T) {
 	if tb.pct.restarts != 1 || tb.pct.starts != 0 {
 		t.Errorf("GARM restarts = %d, starts = %d", tb.pct.restarts, tb.pct.starts)
 	}
-	if !slices.ContainsFunc(tb.pct.calls, func(c string) bool {
-		return strings.Contains(c, "ln -sfn /usr/local/bin/garm-cli /usr/bin/garm-cli")
-	}) {
-		t.Error("no garm-cli link in /usr/bin, for pct exec")
+	for _, prog := range []string{"garm-cli", "garm-provider-proxmox"} {
+		link := "ln -sfn /usr/local/bin/" + prog + " /usr/bin/" + prog
+		if !slices.ContainsFunc(tb.pct.calls, func(c string) bool { return strings.Contains(c, link) }) {
+			t.Errorf("no %s link in /usr/bin, for pct exec", prog)
+		}
 	}
 
 	// The summary tells what to do in GitHub.

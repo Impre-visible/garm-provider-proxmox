@@ -133,6 +133,7 @@ pct exec <container VMID> -- garm-cli pool list
 pct exec <container VMID> -- garm-cli runner list
 pct exec <container VMID> -- garm-cli pool update <pool ID> --max-runners 8
 pct exec <container VMID> -- journalctl -u garm -f
+pct exec <container VMID> -- garm-provider-proxmox version
 ```
 
 Or open a shell in the container with `pct enter <container VMID>` and run

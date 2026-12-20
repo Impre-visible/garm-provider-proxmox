@@ -705,6 +705,7 @@ install -d -m 0750 -o root -g garm ` + ctConfigDir + `
 # "pct exec" runs commands with PATH=/sbin:/bin:/usr/sbin:/usr/bin, so
 # that "pct exec ID -- garm-cli ..." works from the host.
 ln -sfn ` + ctGARMCLI + ` /usr/bin/garm-cli
+ln -sfn ` + ctProvider + ` /usr/bin/garm-provider-proxmox
 `
 	if _, err := i.sh(ctx, script); err != nil {
 		return fmt.Errorf("preparing container %d: %w", i.ct.vmid, err)
