@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 )
@@ -152,7 +153,10 @@ func writeErr(w http.ResponseWriter, status int, details string) {
 	writeJSON(w, status, map[string]string{"error": http.StatusText(status), "details": details})
 }
 
-var rePools = regexp.MustCompile(`^/api/v1/(repositories|organizations)/([^/]+)/pools$`)
+var (
+	rePools  = regexp.MustCompile(`^/api/v1/(repositories|organizations)/([^/]+)/pools$`)
+	reEntity = regexp.MustCompile(`^/api/v1/(repositories|organizations)/([^/]+)$`)
+)
 
 func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
@@ -239,6 +243,8 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, out)
 	case (path == "/api/v1/repositories" || path == "/api/v1/organizations") && r.Method == http.MethodPost:
 		s.createEntity(w, r, path == "/api/v1/organizations")
+	case reEntity.MatchString(path) && r.Method == http.MethodPut:
+		s.updateEntity(w, r, reEntity.FindStringSubmatch(path)[2])
 	case rePools.MatchString(path):
 		m := rePools.FindStringSubmatch(path)
 		s.servePools(w, r, m[2])
@@ -331,11 +337,56 @@ func (s *Server) createCredentials(w http.ResponseWriter, r *http.Request) {
 }
 
 func entityJSON(e Entity) map[string]any {
-	m := map[string]any{"id": e.ID, "name": e.Name, "credentials_name": e.Credentials}
+	m := map[string]any{"id": e.ID, "name": e.Name, "credentials_name": e.Credentials, "pool_balancing_type": "roundrobin"}
 	if e.Kind == "repo" {
 		m["owner"] = e.Owner
 	}
 	return m
+}
+
+// AddEntity adds a repository or an organization directly, as the GARM web
+// interface would, and returns it with its ID.
+func (s *Server) AddEntity(e Entity) Entity {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	e.ID = fmt.Sprintf("entity-%d", s.id())
+	s.entities = append(s.entities, e)
+	return e
+}
+
+func (s *Server) updateEntity(w http.ResponseWriter, r *http.Request, id string) {
+	var body struct {
+		Credentials      string `json:"credentials_name"`
+		WebhookSecret    string `json:"webhook_secret"`
+		PoolBalancerType string `json:"pool_balancer_type"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if body.PoolBalancerType != "roundrobin" && body.PoolBalancerType != "pack" {
+		writeErr(w, http.StatusBadRequest, "invalid pool balancer type: "+body.PoolBalancerType)
+		return
+	}
+	if body.Credentials != "" && !slices.ContainsFunc(s.creds, func(c Credentials) bool { return c.Name == body.Credentials }) {
+		writeErr(w, http.StatusBadRequest, "credentials not found")
+		return
+	}
+	for i := range s.entities {
+		e := &s.entities[i]
+		if e.ID != id {
+			continue
+		}
+		if body.Credentials != "" {
+			e.Credentials = body.Credentials
+		}
+		if body.WebhookSecret != "" {
+			e.WebhookSecret = body.WebhookSecret
+		}
+		writeJSON(w, http.StatusOK, entityJSON(*e))
+		return
+	}
+	writeErr(w, http.StatusNotFound, "entity not found")
 }
 
 func (s *Server) createEntity(w http.ResponseWriter, r *http.Request, org bool) {

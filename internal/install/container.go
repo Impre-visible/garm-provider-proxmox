@@ -33,6 +33,9 @@ const (
 	ctUnit           = "/etc/systemd/system/garm.service"
 	ctProvider       = ctBinDir + "/garm-provider-proxmox"
 	ctGARMCLI        = ctBinDir + "/garm-cli"
+	// ctStatusProgram is a copy of this program, removed after use, that
+	// reads the state of GARM before the container is updated.
+	ctStatusProgram = "/root/garm-provider-proxmox-status"
 )
 
 // ServerTag marks the container that runs GARM.

@@ -80,6 +80,16 @@ func (e EntityRequest) String() string {
 	return e.Name
 }
 
+// EntityStatus is a repository or organization that GARM already serves.
+type EntityStatus struct {
+	Kind        garm.Kind `json:"kind"`
+	Owner       string    `json:"owner"` // the repository owner, or the organization
+	Name        string    `json:"name"`  // owner/name for a repository
+	Credentials string    `json:"credentials"`
+	// ProxmoxPool reports whether it has a pool of the Proxmox provider.
+	ProxmoxPool bool `json:"proxmox_pool,omitempty"`
+}
+
 // Profile is a garm-cli profile.
 type Profile struct {
 	Name    string `json:"name"`
@@ -89,20 +99,26 @@ type Profile struct {
 
 // SetupResult reports what garm-setup found and did.
 type SetupResult struct {
-	Initialized    bool                `json:"initialized"`
-	Controller     garm.ControllerInfo `json:"controller"`
-	Credentials    []string            `json:"credentials,omitempty"`
-	Repositories   []string            `json:"repositories,omitempty"`
-	Organizations  []string            `json:"organizations,omitempty"`
-	AdminCreated   bool                `json:"admin_created,omitempty"`
-	CredsCreated   bool                `json:"credentials_created,omitempty"`
-	EntityID       string              `json:"entity_id,omitempty"`
-	EntityCreated  bool                `json:"entity_created,omitempty"`
-	WebhookSecret  string              `json:"webhook_secret,omitempty"`
-	PoolID         string              `json:"pool_id,omitempty"`
-	PoolTags       []string            `json:"pool_tags,omitempty"`
-	PoolCreated    bool                `json:"pool_created,omitempty"`
-	ProfileCreated bool                `json:"profile_created,omitempty"`
+	Initialized   bool                `json:"initialized"`
+	Controller    garm.ControllerInfo `json:"controller"`
+	Credentials   []string            `json:"credentials,omitempty"`
+	Repositories  []string            `json:"repositories,omitempty"`
+	Organizations []string            `json:"organizations,omitempty"`
+	Entities      []EntityStatus      `json:"entities,omitempty"`
+	AdminCreated  bool                `json:"admin_created,omitempty"`
+	CredsCreated  bool                `json:"credentials_created,omitempty"`
+	EntityID      string              `json:"entity_id,omitempty"`
+	EntityCreated bool                `json:"entity_created,omitempty"`
+	// CredsChanged: the existing entity now uses the requested credentials.
+	CredsChanged bool `json:"credentials_changed,omitempty"`
+	// SecretReset: the existing entity had a webhook secret that install
+	// did not know, and now has a new one.
+	SecretReset    bool     `json:"secret_reset,omitempty"`
+	WebhookSecret  string   `json:"webhook_secret,omitempty"`
+	PoolID         string   `json:"pool_id,omitempty"`
+	PoolTags       []string `json:"pool_tags,omitempty"`
+	PoolCreated    bool     `json:"pool_created,omitempty"`
+	ProfileCreated bool     `json:"profile_created,omitempty"`
 }
 
 // SetupMain runs "garm-provider-proxmox garm-setup" and returns the exit
@@ -244,9 +260,14 @@ func status(ctx context.Context, c *garm.Client, res *SetupResult) error {
 	if err != nil {
 		return fmt.Errorf("listing the repositories: %w", err)
 	}
-	res.Repositories = nil
+	res.Repositories, res.Entities = nil, nil
 	for _, r := range repos {
 		res.Repositories = append(res.Repositories, r.Owner+"/"+r.Name)
+		st, err := entityStatus(ctx, c, garm.KindRepo, r, r.Owner, r.Owner+"/"+r.Name)
+		if err != nil {
+			return err
+		}
+		res.Entities = append(res.Entities, st)
 	}
 	orgs, err := c.Organizations(ctx, "")
 	if err != nil {
@@ -255,8 +276,23 @@ func status(ctx context.Context, c *garm.Client, res *SetupResult) error {
 	res.Organizations = nil
 	for _, o := range orgs {
 		res.Organizations = append(res.Organizations, o.Name)
+		st, err := entityStatus(ctx, c, garm.KindOrg, o, o.Name, o.Name)
+		if err != nil {
+			return err
+		}
+		res.Entities = append(res.Entities, st)
 	}
 	return nil
+}
+
+func entityStatus(ctx context.Context, c *garm.Client, kind garm.Kind, e garm.Entity, owner, name string) (EntityStatus, error) {
+	st := EntityStatus{Kind: kind, Owner: owner, Name: name, Credentials: e.CredentialsName}
+	pools, err := c.Pools(ctx, kind, e.ID)
+	if err != nil {
+		return st, fmt.Errorf("listing the pools of %s: %w", name, err)
+	}
+	st.ProxmoxPool = slices.ContainsFunc(pools, func(p garm.Pool) bool { return p.ProviderName == ProviderName })
+	return st, nil
 }
 
 // ensureEntity adds the repository or organization, with a new webhook
@@ -300,8 +336,8 @@ func ensureEntity(ctx context.Context, c *garm.Client, e EntityRequest, pool *ga
 		}
 		res.EntityCreated = true
 		res.WebhookSecret = secret
-	} else if secret, err := readSecretFile(e.WebhookSecretFile); err == nil {
-		res.WebhookSecret = secret
+	} else if err := fixEntity(ctx, c, e, ent, res); err != nil {
+		return err
 	}
 	res.EntityID = ent.ID
 
@@ -325,6 +361,43 @@ func ensureEntity(ctx context.Context, c *garm.Client, e EntityRequest, pool *ga
 	res.PoolID, res.PoolTags, res.PoolCreated = p.ID, p.TagNames(), true
 	if len(res.PoolTags) == 0 {
 		res.PoolTags = slices.Clone(pool.Tags)
+	}
+	return nil
+}
+
+// fixEntity makes an existing repository or organization use the requested
+// credentials, and gives it a new webhook secret when install does not know
+// its secret, for example when it was added in the web interface.
+func fixEntity(ctx context.Context, c *garm.Client, e EntityRequest, ent garm.Entity, res *SetupResult) error {
+	u := garm.EntityUpdate{PoolBalancerType: ent.PoolBalancerType}
+	if e.Credentials != "" && ent.CredentialsName != e.Credentials {
+		u.CredentialsName = e.Credentials
+		res.CredsChanged = true
+	}
+	secret, err := readSecretFile(e.WebhookSecretFile)
+	switch {
+	case err == nil:
+		res.WebhookSecret = secret
+	case errors.Is(err, os.ErrNotExist):
+		if secret, err = randomSecret(); err != nil {
+			return err
+		}
+		u.WebhookSecret = secret
+	default:
+		return err
+	}
+	if u.CredentialsName == "" && u.WebhookSecret == "" {
+		return nil
+	}
+	if _, err := c.UpdateEntity(ctx, e.Kind, ent.ID, u); err != nil {
+		return fmt.Errorf("updating %s in GARM: %w", e, err)
+	}
+	// Saved once GARM has it: if this fails, a new run makes a new one.
+	if u.WebhookSecret != "" {
+		if err := writePrivate(e.WebhookSecretFile, u.WebhookSecret+"\n"); err != nil {
+			return fmt.Errorf("saving the webhook secret: %w", err)
+		}
+		res.WebhookSecret, res.SecretReset = u.WebhookSecret, true
 	}
 	return nil
 }

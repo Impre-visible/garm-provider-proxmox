@@ -35,6 +35,7 @@ const (
 	DefaultCTCores      = 2
 	DefaultCTDiskGB     = 8
 	DefaultLabels       = "proxmox"
+	ProviderName        = "proxmox" // the provider name in the GARM configuration
 	DefaultMaxRunners   = 4
 	DefaultFlavor       = "small"
 	DefaultAdmin        = "admin"
@@ -73,6 +74,7 @@ type Options struct {
 	GitHubAppID        int64
 	GitHubAppInstallID int64
 	GitHubAppKeyFile   string
+	GitHubCredentials  string // existing GARM credentials to use
 	Repo               string // owner/name
 	Org                string
 	RunnerLabels       string
@@ -278,7 +280,7 @@ func (i *installer) run(ctx context.Context) error {
 	if err := i.resolveContainer(ctx); err != nil {
 		return err
 	}
-	if err := i.resolveGitHub(); err != nil {
+	if err := i.resolveGitHub(ctx); err != nil {
 		return err
 	}
 	if err := i.confirm(); err != nil {
@@ -319,7 +321,15 @@ func (i *installer) readContainerState(ctx context.Context) error {
 		i.ui.Warn("could not start GARM: %v", err)
 		return nil
 	}
-	res, err := i.garmSetup(ctx, SetupRequest{StatusOnly: true})
+	// The program in the container may be an older version, which does
+	// not report everything that this one needs.
+	if err := i.push(ctx, i.env.Executable, ctStatusProgram, "0700", "root"); err != nil {
+		return err
+	}
+	res, err := i.garmSetup(ctx, ctStatusProgram, SetupRequest{StatusOnly: true})
+	if _, rmErr := i.sh(ctx, "rm -f "+ctStatusProgram); rmErr != nil {
+		i.ui.Warn("could not remove %s from the container: %v", ctStatusProgram, rmErr)
+	}
 	if err != nil {
 		i.ui.Warn("could not read the GARM settings: %v", err)
 		return nil
@@ -460,7 +470,7 @@ func (i *installer) resolveContainer(ctx context.Context) error {
 
 // resolveGitHub settles the public URL, the GitHub credentials, the
 // repository or organization and the pool.
-func (i *installer) resolveGitHub() error {
+func (i *installer) resolveGitHub(ctx context.Context) error {
 	var err error
 	def := i.o.PublicURL
 	if def == "" && i.status != nil {
@@ -475,24 +485,16 @@ func (i *installer) resolveGitHub() error {
 	}
 	i.publicURL = strings.TrimSuffix(i.publicURL, "/")
 
-	// Credentials.
-	if i.status == nil || !slices.Contains(i.status.Credentials, CredentialsName) {
-		if i.creds, err = i.askCredentials(); err != nil {
-			return err
-		}
-	}
-
 	// Repository or organization. On a new run, the default is the first
-	// one GARM already serves.
+	// one GARM already serves with Proxmox runners.
 	target := i.o.Repo
 	if target == "" {
 		target = i.o.Org
 	}
-	if target == "" && i.status != nil {
-		if len(i.status.Repositories) > 0 {
-			target = i.status.Repositories[0]
-		} else if len(i.status.Organizations) > 0 {
-			target = i.status.Organizations[0]
+	if target == "" && i.status != nil && len(i.status.Entities) > 0 {
+		target = i.status.Entities[0].Name
+		if k := slices.IndexFunc(i.status.Entities, func(s EntityStatus) bool { return s.ProxmoxPool }); k >= 0 {
+			target = i.status.Entities[k].Name
 		}
 	}
 	if target == "" && !i.ui.Interactive() {
@@ -502,11 +504,14 @@ func (i *installer) resolveGitHub() error {
 	if err != nil {
 		return err
 	}
-	e := &EntityRequest{Kind: garm.KindOrg, Name: target, Credentials: CredentialsName}
+	e := &EntityRequest{Kind: garm.KindOrg, Name: target}
 	if owner, name, ok := strings.Cut(target, "/"); ok {
 		e.Kind, e.Owner, e.Name = garm.KindRepo, owner, name
 	}
 	e.WebhookSecretFile = webhookSecretFile(*e)
+	if e.Credentials, err = i.resolveCredentials(ctx, *e); err != nil {
+		return err
+	}
 	i.entity = e
 
 	// Pool. It is only created when the entity has no Proxmox pool yet.
@@ -514,7 +519,9 @@ func (i *installer) resolveGitHub() error {
 	if labels == "" {
 		labels = DefaultLabels
 	}
-	known := i.status != nil && (slices.Contains(i.status.Repositories, e.String()) || slices.Contains(i.status.Organizations, e.String()))
+	known := i.status != nil && slices.ContainsFunc(i.status.Entities, func(s EntityStatus) bool {
+		return s.Kind == e.Kind && strings.EqualFold(s.Name, e.String()) && s.ProxmoxPool
+	})
 	if !known {
 		if labels, err = i.ui.AskValid("Runner labels, for runs-on in workflows (comma-separated)", labels, checkLabels); err != nil {
 			return err
@@ -542,14 +549,99 @@ func (i *installer) resolveGitHub() error {
 		return fmt.Errorf("--min-idle-runners (%d) is larger than the maximum number of runners (%d)", i.o.MinIdleRunners, maxRunners)
 	}
 	i.pool = &garm.NewPool{
-		ProviderName: "proxmox", MaxRunners: maxRunners, MinIdleRunners: i.o.MinIdleRunners,
+		ProviderName: ProviderName, MaxRunners: maxRunners, MinIdleRunners: i.o.MinIdleRunners,
 		Image: i.runners.Template, Flavor: i.o.Flavor, OSType: "linux", OSArch: osArch(),
 		Tags: splitLabels(labels), Enabled: true, RunnerBootstrapTimeout: runnerBootstrapMins,
 	}
 	return nil
 }
 
-func (i *installer) askCredentials() (*Credentials, error) {
+// resolveCredentials picks the GitHub credentials of e. A fine-grained token
+// works for one account or organization only, so a new owner gets
+// credentials of its own (github-<owner>), unless --github-credentials
+// names existing ones. New tokens are checked with GitHub.
+func (i *installer) resolveCredentials(ctx context.Context, e EntityRequest) (string, error) {
+	var (
+		existing []string
+		entities []EntityStatus
+	)
+	if i.status != nil {
+		existing, entities = i.status.Credentials, i.status.Entities
+	}
+	if name := i.o.GitHubCredentials; name != "" {
+		if !slices.Contains(existing, name) {
+			return "", fmt.Errorf("--github-credentials: GARM has no credentials named %q (it has: %s)", name, strings.Join(existing, ", "))
+		}
+		return name, nil
+	}
+	owner := e.Owner
+	if e.Kind == garm.KindOrg {
+		owner = e.Name
+	}
+	// Credentials that already run runners for this owner work.
+	for _, s := range entities {
+		if strings.EqualFold(s.Owner, owner) && s.ProxmoxPool && s.Credentials != "" {
+			return s.Credentials, nil
+		}
+	}
+	name := CredentialsName
+	if len(entities) > 0 {
+		name = CredentialsName + "-" + strings.ToLower(owner)
+	}
+	if slices.Contains(existing, name) {
+		// Added by an earlier run that stopped before the pool.
+		return name, nil
+	}
+
+	if len(existing) > 0 {
+		tokenGiven := i.o.GitHubTokenFile != "" || i.o.GitHubAppID != 0 || strings.TrimSpace(i.env.Getenv(EnvGitHubToken)) != ""
+		switch {
+		case tokenGiven:
+		case i.ui.Interactive():
+			i.ui.Info("A fine-grained GitHub token works for one account or organization only.")
+			choices := append([]string{"new"}, existing...)
+			answer, err := i.ui.AskValid(fmt.Sprintf("GitHub credentials for %s: new, or existing ones (%s)", owner, strings.Join(existing, ", ")),
+				"new", oneOf(choices, "answer "+strings.Join(choices, ", ")))
+			if err != nil {
+				return "", err
+			}
+			if answer != "new" {
+				return answer, nil
+			}
+		default:
+			return "", fmt.Errorf("%s needs GitHub credentials of its own: pass a token for it in %s or with --github-token-file,\n"+
+				"or reuse existing credentials with --github-credentials (GARM has: %s)", owner, EnvGitHubToken, strings.Join(existing, ", "))
+		}
+	}
+
+	// A typed token that GitHub refuses is asked again.
+	typed := i.ui.Interactive() && i.o.GitHubTokenFile == "" && strings.TrimSpace(i.env.Getenv(EnvGitHubToken)) == ""
+	for attempt := 1; ; attempt++ {
+		c, err := i.askCredentials(name)
+		if err != nil {
+			return "", err
+		}
+		if c.AuthType == "pat" {
+			err := i.checkGitHubToken(ctx, c.Token, e)
+			var unchecked errUnchecked
+			switch {
+			case errors.As(err, &unchecked):
+				i.ui.Warn("could not check the token with GitHub: %v", err)
+			case err != nil && typed && attempt < 3:
+				i.ui.Warn("%v", err)
+				continue
+			case err != nil:
+				return "", err
+			default:
+				i.ui.Info("the token can manage the runners of %s", e)
+			}
+		}
+		i.creds = c
+		return name, nil
+	}
+}
+
+func (i *installer) askCredentials(name string) (*Credentials, error) {
 	auth := i.o.GitHubAuth
 	if auth == "" {
 		auth = "pat"
@@ -562,7 +654,7 @@ func (i *installer) askCredentials() (*Credentials, error) {
 			return nil, err
 		}
 	}
-	c := &Credentials{Name: CredentialsName, AuthType: auth}
+	c := &Credentials{Name: name, AuthType: auth}
 	switch auth {
 	case "pat":
 		tok, err := i.secret(i.o.GitHubTokenFile, EnvGitHubToken, "GitHub personal access token (hidden)")
@@ -812,14 +904,14 @@ func (i *installer) checksums(ctx context.Context) (string, error) {
 }
 
 // garmSetup runs "garm-provider-proxmox garm-setup" in the container.
-func (i *installer) garmSetup(ctx context.Context, req SetupRequest) (SetupResult, error) {
+func (i *installer) garmSetup(ctx context.Context, program string, req SetupRequest) (SetupResult, error) {
 	req.GARMURL = fmt.Sprintf("http://127.0.0.1:%d", GARMPort)
 	req.Admin = Admin{Username: DefaultAdmin, Email: "admin@" + i.ct.hostname + ".local", PasswordFile: ctAdminPassword}
 	in, err := json.Marshal(req)
 	if err != nil {
 		return SetupResult{}, err
 	}
-	out, err := i.pct(ctx, in, "exec", strconv.Itoa(i.ct.vmid), "--", ctProvider, "garm-setup")
+	out, err := i.pct(ctx, in, "exec", strconv.Itoa(i.ct.vmid), "--", program, "garm-setup")
 	if err != nil {
 		return SetupResult{}, err
 	}
@@ -846,7 +938,7 @@ func (i *installer) configureGARM(ctx context.Context) error {
 		Pool:        i.pool,
 		Profile:     &Profile{Name: ProfileName, Home: "/root", GARMCLI: ctGARMCLI},
 	}
-	res, err := i.garmSetup(ctx, req)
+	res, err := i.garmSetup(ctx, ctProvider, req)
 	if err != nil {
 		return err
 	}
@@ -860,10 +952,16 @@ func (i *installer) configureGARM(ctx context.Context) error {
 	}
 	report(res.AdminCreated, "admin user")
 	if i.creds != nil {
-		report(res.CredsCreated, "GitHub credentials")
+		report(res.CredsCreated, "GitHub credentials "+i.creds.Name)
 	}
 	if i.entity != nil {
 		report(res.EntityCreated, i.entity.String())
+		if res.CredsChanged {
+			i.ui.Info("%s now uses the GitHub credentials %s", i.entity, i.entity.Credentials)
+		}
+		if res.SecretReset {
+			i.ui.Info("%s has a new webhook secret: install did not know the old one", i.entity)
+		}
 		report(res.PoolCreated, "runner pool")
 	}
 	report(res.ProfileCreated, "garm-cli profile of root")
@@ -904,8 +1002,9 @@ GARM and the GARM Proxmox Provider are installed.
 			where = "the organization " + i.entity.String()
 		}
 		secret := r.WebhookSecret
-		if secret == "" {
-			secret = "(the one set when " + i.entity.String() + " was added to GARM; install did not save it)"
+		action := "Add webhook"
+		if r.SecretReset {
+			action = "Add webhook (or edit the existing one: the secret changed)"
 		}
 		labels := r.PoolTags
 		if len(labels) == 0 {
@@ -916,7 +1015,7 @@ GARM and the GARM Proxmox Provider are installed.
 			runsOn = "[" + strings.Join(labels, ", ") + "]"
 		}
 		fmt.Fprintf(out, `
-2. On GitHub, in %s, open Settings > Webhooks > Add webhook:
+2. On GitHub, in %s, open Settings > Webhooks > %s:
      Payload URL:   %s
      Content type:  application/json
      Secret:        %s
@@ -924,7 +1023,7 @@ GARM and the GARM Proxmox Provider are installed.
 
 3. Use the runners in a workflow:
      runs-on: %s
-`, where, webhook, secret, runsOn)
+`, where, action, webhook, secret, runsOn)
 	}
 	fmt.Fprintf(out, `
 Manage GARM with garm-cli, from this node:

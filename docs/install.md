@@ -25,6 +25,12 @@ You need:
     Self-hosted runners: Read and write*.
   - Classic token: the `repo` scope (`public_repo` is enough for public
     repositories), plus `admin:org` for an organization.
+
+  A fine-grained token works for one account or organization only: pick
+  the organization as its *Resource owner*. Some organizations must approve
+  fine-grained tokens first (organization settings > Personal access tokens
+  > Pending requests). Install checks the token with GitHub before it
+  changes anything.
 - About **1 GB of RAM** for the GARM container, plus the RAM of the
   runners (4 GB each with the default `small` size).
 
@@ -117,9 +123,9 @@ In the container:
 | `/etc/garm/webhook-secrets/`            | One webhook secret per repository or organization (root only) |
 | `garm.service`                          | systemd service, runs as the `garm` user |
 
-In GARM: the `admin` user, the GitHub credentials named `github`, the
-repository or organization, and a pool of runners using the provider
-`proxmox`. In the container, `garm-cli` is already logged in for root.
+In GARM: the `admin` user, the GitHub credentials named `github` (and
+`github-<owner>` for each other owner), the repository or organization,
+and a pool of runners using the provider `proxmox`. In the container, `garm-cli` is already logged in for root.
 
 No secret is written on the Proxmox host, and none is printed except the
 webhook secret, which you need for GitHub.
@@ -160,6 +166,26 @@ Use it to:
 - serve another repository or organization (`--repo` or `--org`): it is
   added next to the first one, with its own pool and webhook secret;
 - rebuild the runner template with newer packages (`--rebuild-template`).
+
+### Another account or organization
+
+A fine-grained token only works for its owner. When the new repository or
+organization belongs to another owner, install asks for a token for it and
+saves it in GARM as the credentials `github-<owner>`. To reuse a token that
+works for both, such as a classic token, answer with the name of the
+existing credentials, or pass `--github-credentials github`:
+
+```bash
+bash -c "$(curl -fsSL https://raw.githubusercontent.com/Impre-visible/garm-provider-proxmox/HEAD/install.sh)" install --org my-org
+```
+
+### Added in the GARM web interface
+
+A repository or organization added in the web interface has no runner
+pool. Run install with `--repo` or `--org` to give it one. Install also
+makes it use the right credentials and gives it a new webhook secret,
+because it cannot read the one typed in the web interface: edit the webhook
+in GitHub with the secret that install prints.
 
 ## Without questions
 

@@ -255,9 +255,29 @@ func (c *Client) CreateCredentials(ctx context.Context, cr NewCredentials) error
 
 // Entity is a repository or an organization known to GARM.
 type Entity struct {
-	ID    string `json:"id"`
-	Owner string `json:"owner,omitempty"` // repositories only
-	Name  string `json:"name"`
+	ID               string `json:"id"`
+	Owner            string `json:"owner,omitempty"` // repositories only
+	Name             string `json:"name"`
+	CredentialsName  string `json:"credentials_name,omitempty"`
+	PoolBalancerType string `json:"pool_balancing_type,omitempty"`
+}
+
+// EntityUpdate changes a repository or an organization. GARM requires the
+// pool balancer type; empty fields keep their value.
+type EntityUpdate struct {
+	CredentialsName  string `json:"credentials_name,omitempty"`
+	WebhookSecret    string `json:"webhook_secret,omitempty"`
+	PoolBalancerType string `json:"pool_balancer_type"`
+}
+
+// UpdateEntity changes a repository or an organization.
+func (c *Client) UpdateEntity(ctx context.Context, kind Kind, id string, u EntityUpdate) (Entity, error) {
+	if u.PoolBalancerType == "" {
+		u.PoolBalancerType = "roundrobin"
+	}
+	var out Entity
+	err := c.do(ctx, http.MethodPut, kind.path()+url.PathEscape(id), u, &out)
+	return out, err
 }
 
 // Repositories lists the repositories, filtered by owner and name when set.

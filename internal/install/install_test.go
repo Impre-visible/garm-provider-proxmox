@@ -63,13 +63,17 @@ type testbed struct {
 	srv     *pvefake.Server
 	garm    *garmfake.Server
 	release *httptest.Server
-	pveDir  string
-	tmp     string // TempDir of install
-	exe     string // the provider program copied into the container
-	pct     *fakePCT
-	stdout  *syncBuffer
-	stderr  *syncBuffer
-	env     map[string]string
+	github  *httptest.Server
+	// ghTokens maps the tokens that the fake GitHub knows to the
+	// repositories ("octo/hello") and organizations they can manage.
+	ghTokens map[string][]string
+	pveDir   string
+	tmp      string // TempDir of install
+	exe      string // the provider program copied into the container
+	pct      *fakePCT
+	stdout   *syncBuffer
+	stderr   *syncBuffer
+	env      map[string]string
 }
 
 func newTestbed(t *testing.T) *testbed {
@@ -122,12 +126,40 @@ func newTestbed(t *testing.T) *testbed {
 	GARMReleaseURL = tb.release.URL
 	t.Cleanup(func() { GARMReleaseURL = saved })
 
+	tb.ghTokens = map[string][]string{githubToken: {"octo/hello"}}
+	tb.github = httptest.NewServer(http.HandlerFunc(tb.serveGitHub))
+	t.Cleanup(tb.github.Close)
+	savedGitHub := GitHubAPIURL
+	GitHubAPIURL = tb.github.URL
+	t.Cleanup(func() { GitHubAPIURL = savedGitHub })
+
 	tb.exe = filepath.Join(t.TempDir(), "garm-provider-proxmox")
 	if err := os.WriteFile(tb.exe, []byte("fake provider program"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	tb.pct = &fakePCT{t: t, root: t.TempDir(), srv: tb.srv, garm: tb.garm, perms: map[string]string{}}
 	return tb
+}
+
+var reGitHubRunners = regexp.MustCompile(`^/(?:repos/([^/]+/[^/]+)|orgs/([^/]+))/actions/runners$`)
+
+// serveGitHub plays the GitHub API endpoint that lists self-hosted runners.
+func (tb *testbed) serveGitHub(w http.ResponseWriter, r *http.Request) {
+	m := reGitHubRunners.FindStringSubmatch(r.URL.Path)
+	if r.Method != http.MethodGet || m == nil || r.Header.Get("X-GitHub-Api-Version") == "" || r.Header.Get("Accept") != "application/vnd.github+json" {
+		http.Error(w, `{"message":"Not Found"}`, http.StatusNotFound)
+		return
+	}
+	target := m[1] + m[2]
+	allowed, ok := tb.ghTokens[strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")]
+	switch {
+	case !ok:
+		http.Error(w, `{"message":"Bad credentials"}`, http.StatusUnauthorized)
+	case !slices.Contains(allowed, target):
+		http.Error(w, `{"message":"Resource not accessible by personal access token"}`, http.StatusForbidden)
+	default:
+		_, _ = w.Write([]byte(`{"total_count":0,"runners":[]}`))
+	}
 }
 
 func tgz(t *testing.T, name string, content []byte) []byte {
@@ -317,7 +349,11 @@ func (f *fakePCT) run(ctx context.Context, vmid int, stdin []byte, cmd []string)
 			delete(f.perms, fmt.Sprintf("%d:%s", vmid, cmd[2]))
 		}
 		return nil, os.Rename(f.path(vmid, cmd[2]), f.path(vmid, cmd[3]))
-	case cmd[0] == ctProvider && len(cmd) == 2 && cmd[1] == "garm-setup":
+	case (cmd[0] == ctProvider || cmd[0] == ctStatusProgram) && len(cmd) == 2 && cmd[1] == "garm-setup":
+		// An older provider would not know everything garm-setup does now.
+		if data, err := os.ReadFile(f.path(vmid, cmd[0])); err != nil || string(data) != "fake provider program" {
+			return nil, fmt.Errorf("%s: unknown command garm-setup", cmd[0])
+		}
 		return f.garmSetup(ctx, vmid, stdin)
 	case cmd[0] == "sh" && len(cmd) == 3 && cmd[1] == "-c":
 		return f.shell(vmid, cmd[2])
@@ -354,6 +390,12 @@ func (f *fakePCT) shell(vmid int, script string) ([]byte, error) {
 			fmt.Fprintf(&out, "%s  %s\n", hex.EncodeToString(sum[:]), m[1])
 		}
 		return []byte(out.String()), nil
+	case script == "rm -f "+ctStatusProgram:
+		delete(f.perms, fmt.Sprintf("%d:%s", vmid, ctStatusProgram))
+		if err := os.Remove(f.path(vmid, ctStatusProgram)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return nil, err
+		}
+		return nil, nil
 	case script == "systemctl start garm":
 		if _, err := os.Stat(f.path(vmid, ctUnit)); err != nil {
 			return nil, errors.New("Unit garm.service not found.")
@@ -610,22 +652,59 @@ func TestInstallStoppedContainerAndNewOrg(t *testing.T) {
 	if err := tb.run(tb.options()); err != nil {
 		t.Fatalf("install: %v\n%s", err, tb.stderr.String())
 	}
-	// The node rebooted: the container is stopped. A second run serves an
-	// organization too, with the existing credentials.
+	// The node rebooted: the container is stopped, and runs an older
+	// provider. A second run serves an organization too.
 	tb.srv.SetVM(7100, func(vm *pvefake.VM) { vm.Status = "stopped" })
 	tb.pct.garmActive = false
+	if err := os.WriteFile(tb.pct.path(7100, ctProvider), []byte("older provider program"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	tb.env = map[string]string{}
 	o := tb.options(func(o *Options) { o.Repo, o.Org, o.RunnerLabels = "", "octo-org", "proxmox,big" })
+
+	// The token of the repository owner does not work for the
+	// organization: without another token, install stops before any change.
+	garmBefore := len(tb.garm.Requests())
+	err := tb.run(o)
+	if err == nil || !strings.Contains(err.Error(), "octo-org needs GitHub credentials of its own") {
+		t.Fatalf("second install without a token: %v", err)
+	}
+	tb.env[EnvGitHubToken] = githubToken
+	err = tb.run(o)
+	if err == nil || !strings.Contains(err.Error(), "cannot manage the self-hosted runners of the organization octo-org (HTTP 403)") ||
+		!strings.Contains(err.Error(), "Self-hosted runners: Read and write") {
+		t.Fatalf("second install with the token of octo: %v", err)
+	}
+	for _, r := range tb.garm.Requests()[garmBefore:] {
+		if !strings.HasPrefix(r, "GET ") && !strings.HasPrefix(r, "POST /api/v1/auth/login") {
+			t.Fatalf("a failed run changed GARM: %s", r)
+		}
+	}
+	if _, err := os.Stat(tb.pct.path(7100, ctStatusProgram)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("%s is left in the container: %v", ctStatusProgram, err)
+	}
+
+	const orgToken = "test-org-token-not-a-real-one"
+	tb.ghTokens[orgToken] = []string{"octo-org"}
+	tb.env[EnvGitHubToken] = orgToken
 	if err := tb.run(o); err != nil {
 		t.Fatalf("second install: %v\n%s", err, tb.stderr.String())
 	}
 	if ct, _ := tb.srv.GetVM(7100); ct.Status != "running" {
 		t.Fatal("the container was not started")
 	}
+	if got := tb.ctFile(7100, ctProvider); got != "fake provider program" {
+		t.Fatalf("provider = %q", got)
+	}
+	creds := tb.garm.Credentials()
+	if len(creds) != 2 || creds[1].Name != "github-octo-org" || creds[1].Token != orgToken || creds[0].Token != githubToken {
+		t.Fatalf("credentials = %+v", creds)
+	}
 	ents := tb.garm.Entities()
-	if len(ents) != 2 || ents[1].Kind != "org" || ents[1].Name != "octo-org" {
+	if len(ents) != 2 || ents[1].Kind != "org" || ents[1].Name != "octo-org" || ents[1].Credentials != "github-octo-org" || ents[0].Credentials != CredentialsName {
 		t.Fatalf("entities = %+v", ents)
 	}
+	tb.noLeak(githubToken, orgToken)
 	pools := tb.garm.Pools()
 	if len(pools) != 2 || !slices.Equal(pools[1].Tags, []string{"proxmox", "big"}) || pools[1].EntityID != ents[1].ID {
 		t.Fatalf("pools = %+v", pools)
@@ -645,8 +724,115 @@ func TestInstallStoppedContainerAndNewOrg(t *testing.T) {
 	if out := tb.stdout.String(); !strings.Contains(out, ents[0].WebhookSecret) || strings.Contains(out, ents[1].WebhookSecret) {
 		t.Fatalf("the summary shows the wrong webhook secret:\n%s", out)
 	}
-	if len(tb.garm.Entities()) != 2 || len(tb.garm.Pools()) != 2 {
+	if len(tb.garm.Entities()) != 2 || len(tb.garm.Pools()) != 2 || len(tb.garm.Credentials()) != 2 {
 		t.Fatal("the third run added GARM objects")
+	}
+}
+
+// An organization added in the GARM web interface, with the credentials of
+// another owner and a webhook secret that install does not know, gets its
+// own credentials, a new secret and a pool.
+func TestInstallOrgAddedInWebUI(t *testing.T) {
+	tb := newTestbed(t)
+	tb.env[EnvGitHubToken] = githubToken
+	if err := tb.run(tb.options()); err != nil {
+		t.Fatalf("install: %v\n%s", err, tb.stderr.String())
+	}
+	ui := tb.garm.AddEntity(garmfake.Entity{Kind: "org", Name: "octo-org", Credentials: CredentialsName, WebhookSecret: "secret-typed-in-the-ui"})
+
+	const orgToken = "test-org-token-not-a-real-one"
+	tb.ghTokens[orgToken] = []string{"octo-org"}
+	tb.env[EnvGitHubToken] = orgToken
+	tb.stdout.b.Reset()
+	o := tb.options(func(o *Options) { o.Repo, o.Org = "", "octo-org" })
+	if err := tb.run(o); err != nil {
+		t.Fatalf("second install: %v\n%s", err, tb.stderr.String())
+	}
+	ents := tb.garm.Entities()
+	if len(ents) != 2 || ents[1].ID != ui.ID || ents[1].Credentials != "github-octo-org" {
+		t.Fatalf("entities = %+v", ents)
+	}
+	secret := strings.TrimSpace(tb.ctFile(7100, ctWebhookSecrets+"/org-octo-org"))
+	if secret == ui.WebhookSecret || secret != ents[1].WebhookSecret {
+		t.Fatalf("webhook secret %q, GARM has %q", secret, ents[1].WebhookSecret)
+	}
+	pools := tb.garm.Pools()
+	if len(pools) != 2 || pools[1].EntityID != ui.ID {
+		t.Fatalf("pools = %+v", pools)
+	}
+	out, errOut := tb.stdout.String(), tb.stderr.String()
+	if !strings.Contains(out, "Settings > Webhooks > Add webhook (or edit the existing one: the secret changed)") || !strings.Contains(out, secret) {
+		t.Fatalf("summary:\n%s", out)
+	}
+	for _, want := range []string{"GitHub credentials github-octo-org added", "octo-org now uses the GitHub credentials github-octo-org",
+		"octo-org has a new webhook secret", "the token can manage the runners of octo-org"} {
+		if !strings.Contains(errOut, want) {
+			t.Errorf("the output lacks %q", want)
+		}
+	}
+
+	// A new run changes nothing and shows the same secret.
+	tb.stdout.b.Reset()
+	garmBefore := len(tb.garm.Requests())
+	tb.env = map[string]string{}
+	if err := tb.run(o); err != nil {
+		t.Fatalf("third install: %v\n%s", err, tb.stderr.String())
+	}
+	for _, r := range tb.garm.Requests()[garmBefore:] {
+		if !strings.HasPrefix(r, "GET ") && r != "POST /api/v1/auth/login" && r != "PUT /api/v1/controller" {
+			t.Errorf("the third run changed GARM: %s", r)
+		}
+	}
+	if out := tb.stdout.String(); !strings.Contains(out, secret) || strings.Contains(out, "the secret changed") {
+		t.Fatalf("summary:\n%s", out)
+	}
+}
+
+// --github-credentials reuses credentials, for example a classic token
+// that works for several owners.
+func TestInstallReuseCredentials(t *testing.T) {
+	tb := newTestbed(t)
+	tb.ghTokens[githubToken] = []string{"octo/hello", "octo-org"}
+	tb.env[EnvGitHubToken] = githubToken
+	if err := tb.run(tb.options()); err != nil {
+		t.Fatalf("install: %v\n%s", err, tb.stderr.String())
+	}
+	tb.env = map[string]string{}
+	o := tb.options(func(o *Options) { o.Repo, o.Org, o.GitHubCredentials = "", "octo-org", "nope" })
+	if err := tb.run(o); err == nil || !strings.Contains(err.Error(), `GARM has no credentials named "nope" (it has: github)`) {
+		t.Fatalf("unknown credentials: %v", err)
+	}
+	o.GitHubCredentials = CredentialsName
+	if err := tb.run(o); err != nil {
+		t.Fatalf("second install: %v\n%s", err, tb.stderr.String())
+	}
+	if ents := tb.garm.Entities(); len(ents) != 2 || ents[1].Credentials != CredentialsName || len(tb.garm.Credentials()) != 1 {
+		t.Fatalf("entities = %+v, credentials = %+v", ents, tb.garm.Credentials())
+	}
+
+	// Interactive: the existing credentials are offered.
+	tb2 := newTestbed(t)
+	tb2.env[EnvGitHubToken] = githubToken
+	if err := tb2.run(tb2.options()); err != nil {
+		t.Fatalf("install: %v\n%s", err, tb2.stderr.String())
+	}
+	tb2.env = map[string]string{}
+	env := tb2.runEnv()
+	env.Interactive = true
+	// Every default, except the credentials (a wrong answer first), the
+	// labels and the maximum number of runners; then proceed.
+	answers := []string{"", "", "", "", "", "", "", "", "", "", "maybe", "github", "proxmox", "2", "y"}
+	env.Stdin = strings.NewReader(strings.Join(answers, "\n") + "\n")
+	env.ReadPassword = func() (string, error) { return "", errors.New("a token was asked") }
+	o = tb2.options(func(o *Options) { o.Repo, o.Org, o.Yes = "", "octo-org", false })
+	if err := Run(context.Background(), o, env); err != nil {
+		t.Fatalf("interactive install: %v\n%s", err, tb2.stderr.String())
+	}
+	if ents := tb2.garm.Entities(); len(ents) != 2 || ents[1].Credentials != CredentialsName {
+		t.Fatalf("entities = %+v", ents)
+	}
+	if !strings.Contains(tb2.stderr.String(), "GitHub credentials for octo-org: new, or existing ones (github)") {
+		t.Fatalf("questions:\n%s", tb2.stderr.String())
 	}
 }
 
@@ -661,9 +847,10 @@ func TestInstallInteractive(t *testing.T) {
 		"", "", "", "", "VM-Thin", "", "", "",
 		// The container: VMID, storage, bridge, VLAN, address, gateway.
 		"7150", "", "", "", "192.168.0.60/24", "192.168.0.1",
-		// GitHub: public URL (a wrong one first), access, repository (an
-		// empty answer first), labels, maximum runners.
-		"garm.example.com", "https://garm.example.com/", "", "", "octo/hello", "proxmox,fast", "2",
+		// GitHub: public URL (a wrong one first), repository (an empty
+		// answer first), access (twice: the first token is refused),
+		// labels, maximum runners.
+		"garm.example.com", "https://garm.example.com/", "", "octo/hello", "", "", "proxmox,fast", "2",
 		// Proceed?
 		"y",
 	}
@@ -671,12 +858,21 @@ func TestInstallInteractive(t *testing.T) {
 	env.Interactive = true
 	env.Stdin = strings.NewReader(strings.Join(answers, "\n") + "\n")
 	asked := 0
-	env.ReadPassword = func() (string, error) { asked++; return githubToken, nil }
+	env.ReadPassword = func() (string, error) {
+		asked++
+		if asked == 1 {
+			return "a-mistyped-token", nil
+		}
+		return githubToken, nil
+	}
 	if err := Run(context.Background(), o, env); err != nil {
 		t.Fatalf("install: %v\n%s", err, tb.stderr.String())
 	}
-	if asked != 1 {
+	if asked != 2 {
 		t.Fatalf("the token was asked %d times", asked)
+	}
+	if creds := tb.garm.Credentials(); len(creds) != 1 || creds[0].Token != githubToken {
+		t.Fatalf("credentials = %+v", creds)
 	}
 	ct, ok := tb.srv.GetVM(7150)
 	if !ok || ct.Config["net0"] != "name=eth0,bridge=vmbr0,ip=192.168.0.60/24,gw=192.168.0.1" {
@@ -690,7 +886,8 @@ func TestInstallInteractive(t *testing.T) {
 		t.Fatalf("pools = %+v", pools)
 	}
 	errOut := tb.stderr.String()
-	for _, want := range []string{"is not an http(s) URL", "enter owner/name for a repository", "Plan for GARM", "Proceed?"} {
+	for _, want := range []string{"is not an http(s) URL", "enter owner/name for a repository", "GitHub refused the token (HTTP 401)",
+		"the token can manage the runners of octo/hello", "Plan for GARM", "Proceed?"} {
 		if !strings.Contains(errOut, want) {
 			t.Errorf("the questions lack %q:\n%s", want, errOut)
 		}
@@ -812,11 +1009,12 @@ func TestConfigureGitHubApp(t *testing.T) {
 }
 
 func TestParseFlags(t *testing.T) {
-	o, err := ParseFlags([]string{"--vmid-range", "16000-16999", "--repo", "octo/hello", "--ct-vlan", "0", "--public-url", "https://garm.example.com", "-y"}, &bytes.Buffer{})
+	o, err := ParseFlags([]string{"--vmid-range", "16000-16999", "--repo", "octo/hello", "--ct-vlan", "0", "--public-url", "https://garm.example.com",
+		"--github-credentials", "github", "-y"}, &bytes.Buffer{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if o.Init.VMIDRange != "16000-16999" || o.Repo != "octo/hello" || o.CTVLAN != 0 || !o.Yes || o.MaxRunners != 4 || o.RunnerLabels != "proxmox" {
+	if o.Init.VMIDRange != "16000-16999" || o.Repo != "octo/hello" || o.CTVLAN != 0 || !o.Yes || o.MaxRunners != 4 || o.RunnerLabels != "proxmox" || o.GitHubCredentials != "github" {
 		t.Fatalf("options = %+v", o)
 	}
 	if o, _ := ParseFlags(nil, &bytes.Buffer{}); o.CTVLAN != -1 {
@@ -831,6 +1029,7 @@ func TestParseFlags(t *testing.T) {
 		{"--ct-ip", "192.168.0.50"},
 		{"--ct-vlan", "5000"},
 		{"--github-auth", "oauth"},
+		{"--github-credentials", "github", "--github-token-file", "/root/token"},
 		{"--max-runners", "0"},
 		{"extra"},
 	} {

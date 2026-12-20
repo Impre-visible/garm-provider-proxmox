@@ -34,7 +34,11 @@ on this Proxmox VE node, in a Debian container:
 Run it as root on a Proxmox VE node. It asks for every setting it needs;
 with --yes, it uses the flags and defaults without asking. Secrets are never
 taken as flags: the GitHub token comes from --github-token-file, from
-$` + EnvGitHubToken + ` or from a hidden prompt.
+$` + EnvGitHubToken + ` or from a hidden prompt. Install checks it with GitHub.
+
+A fine-grained GitHub token works for one account or organization only:
+a run for another owner asks for a new token (saved as github-<owner>), or
+reuses existing credentials with --github-credentials.
 
 Running it again is safe: it keeps what exists and updates the programs.
 
@@ -105,6 +109,7 @@ func ParseFlags(args []string, stderr io.Writer) (Options, error) {
 	fs.StringVar(&o.PublicURL, "public-url", "", "public URL of GARM, where GitHub sends webhooks, for example https://garm.example.com")
 	fs.StringVar(&o.GitHubAuth, "github-auth", "", "how GARM signs in to GitHub: pat (personal access token, default) or app")
 	fs.StringVar(&o.GitHubTokenFile, "github-token-file", "", "file that holds the GitHub personal access token")
+	fs.StringVar(&o.GitHubCredentials, "github-credentials", "", "use these GitHub credentials, already in GARM, instead of a new token")
 	fs.Int64Var(&o.GitHubAppID, "github-app-id", 0, "GitHub App ID")
 	fs.Int64Var(&o.GitHubAppInstallID, "github-app-installation-id", 0, "GitHub App installation ID")
 	fs.StringVar(&o.GitHubAppKeyFile, "github-app-key-file", "", "private key (.pem) of the GitHub App")
@@ -126,6 +131,9 @@ func ParseFlags(args []string, stderr io.Writer) (Options, error) {
 	}
 	if err := finish(); err != nil {
 		return Options{}, err
+	}
+	if o.GitHubCredentials != "" && (o.GitHubTokenFile != "" || o.GitHubAppID != 0 || o.GitHubAuth != "") {
+		return Options{}, errors.New("--github-credentials reuses credentials: it does not go with --github-auth, --github-token-file or --github-app-id")
 	}
 	if o.Repo != "" && o.Org != "" {
 		return Options{}, errors.New("--repo and --org are mutually exclusive")
