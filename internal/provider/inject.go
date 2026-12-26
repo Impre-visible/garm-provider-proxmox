@@ -164,24 +164,14 @@ func cloudInitArtifacts(cfg *proxmox.VirtualMachineConfig, name string) (isos []
 // destroy stops and deletes a VM, then removes its cloud-init data. It
 // does not check ownership: callers do.
 func (p *Provider) destroy(ctx context.Context, node string, vmid int, name string) error {
-	var isos, snippets []string
-	vm, err := p.api.VM(ctx, node, vmid)
-	gone := pve.IsNotFound(err)
-	switch {
-	case err == nil:
-		isos, snippets = cloudInitArtifacts(vm.Config, name)
-	case !gone:
-		// Still try to delete the VM: a config we cannot read must not
-		// leave a runner behind.
-		p.log.Warn("cannot read the VM before deleting it", "vmid", vmid, "error", err)
+	vm, err := p.vmNamed(ctx, node, vmid, name)
+	if err != nil {
+		return err
 	}
-	if !gone {
-		if vm == nil || vm.Status != "stopped" {
-			if err := p.api.Stop(ctx, node, vmid); err != nil && !pve.IsNotFound(err) {
-				p.log.Warn("stopping the VM failed", "vmid", vmid, "error", err)
-			}
-		}
-		if err := p.api.Delete(ctx, node, vmid); err != nil && !pve.IsNotFound(err) {
+	var isos, snippets []string
+	if vm != nil {
+		isos, snippets = cloudInitArtifacts(vm.Config, name)
+		if err := p.deleteVM(ctx, vm, name); err != nil {
 			return err
 		}
 	}
@@ -211,6 +201,44 @@ func (p *Provider) destroy(ctx context.Context, node string, vmid int, name stri
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// vmNamed reads a VM. It returns nil when the VM is gone, or when its VMID
+// now belongs to a VM with another name: VMIDs are used again, and the guest
+// list that the VMID came from can be seconds old.
+func (p *Provider) vmNamed(ctx context.Context, node string, vmid int, name string) (*pve.VM, error) {
+	vm, err := p.api.VM(ctx, node, vmid)
+	switch {
+	case pve.IsNotFound(err):
+		return nil, nil
+	case err != nil:
+		return nil, err
+	case vm.Config == nil:
+		return nil, fmt.Errorf("VM %d has no readable configuration", vmid)
+	case vm.Config.Name != name:
+		p.log.Info("the VMID belongs to another VM now", "vmid", vmid, "expected", name, "found", vm.Config.Name)
+		return nil, nil
+	}
+	return vm, nil
+}
+
+// deleteVM stops and deletes a VM that vmNamed returned.
+func (p *Provider) deleteVM(ctx context.Context, vm *pve.VM, name string) error {
+	if vm.Status != "stopped" {
+		if err := p.api.Stop(ctx, vm.Node, vm.VMID); err != nil && !pve.IsNotFound(err) {
+			p.log.Warn("stopping the VM failed", "vmid", vm.VMID, "error", err)
+		}
+		// Stopping takes seconds. Another delete of this runner can finish
+		// in that time, and a new runner can take the VMID.
+		current, err := p.vmNamed(ctx, vm.Node, vm.VMID, name)
+		if err != nil || current == nil {
+			return err
+		}
+	}
+	if err := p.api.Delete(ctx, vm.Node, vm.VMID); err != nil && !pve.IsNotFound(err) {
+		return err
+	}
+	return nil
 }
 
 func appendUnique(list []string, v string) []string {

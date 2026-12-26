@@ -596,6 +596,75 @@ func TestDeleteRightAfterCreate(t *testing.T) {
 	}
 }
 
+// vmReadAPI replaces the VM call of the Proxmox API.
+type vmReadAPI struct {
+	API
+	vm func(ctx context.Context, node string, vmid int) (*pve.VM, error)
+}
+
+func (a vmReadAPI) VM(ctx context.Context, node string, vmid int) (*pve.VM, error) {
+	return a.vm(ctx, node, vmid)
+}
+
+// addRunner adds a running VM that this controller owns.
+func (e *env) addRunner(p *Provider, vmid int, name string) {
+	e.srv.AddVM(pvefake.VM{VMID: vmid, Node: "pve1", Status: "running", Config: map[string]string{
+		"name": name, "tags": TagManaged + ";" + p.controllerTag(), "description": p.description(poolID),
+	}})
+}
+
+// The guest list of Proxmox can be seconds old: it can show a VMID under the
+// name of a deleted runner after a new runner took it.
+func TestDeleteKeepsNewRunnerWithReusedVMID(t *testing.T) {
+	e := newEnv(t, "")
+	p := e.provider(t, nil)
+	e.addRunner(p, 7010, "garm-old")
+	e.srv.SetVM(7010, func(vm *pvefake.VM) { vm.Config["name"] = "garm-new" })
+
+	if err := p.DeleteInstance(context.Background(), "garm-old"); err != nil {
+		t.Fatal(err)
+	}
+	if vm, ok := e.srv.GetVM(7010); !ok || vm.Status != "running" {
+		t.Fatalf("the new runner was stopped or deleted: found %t, status %q", ok, vm.Status)
+	}
+}
+
+// Another delete of the same runner can finish while this one stops the VM.
+func TestDeleteKeepsRunnerThatTookVMIDDuringStop(t *testing.T) {
+	e := newEnv(t, "")
+	p := e.provider(t, nil)
+	e.addRunner(p, 7010, "garm-old")
+	reads := 0
+	p.api = vmReadAPI{API: e.api, vm: func(ctx context.Context, node string, vmid int) (*pve.VM, error) {
+		if reads++; reads == 2 {
+			e.srv.SetVM(vmid, func(vm *pvefake.VM) { vm.Config["name"] = "garm-new" })
+		}
+		return e.api.VM(ctx, node, vmid)
+	}}
+
+	if err := p.DeleteInstance(context.Background(), "garm-old"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := e.srv.GetVM(7010); !ok {
+		t.Fatal("the new runner was deleted")
+	}
+}
+
+func TestDeleteFailsWhenVMCannotBeRead(t *testing.T) {
+	e := newEnv(t, "")
+	p := e.provider(t, nil)
+	e.addRunner(p, 7010, "garm-old")
+	errRead := errors.New("read failed")
+	p.api = vmReadAPI{API: e.api, vm: func(context.Context, string, int) (*pve.VM, error) { return nil, errRead }}
+
+	if err := p.DeleteInstance(context.Background(), "garm-old"); !errors.Is(err, errRead) {
+		t.Fatalf("error = %v, want %v", err, errRead)
+	}
+	if vm, ok := e.srv.GetVM(7010); !ok || vm.Status != "running" {
+		t.Fatalf("a VM that cannot be read was touched: found %t, status %q", ok, vm.Status)
+	}
+}
+
 type memSnippets struct {
 	mu    sync.Mutex
 	files map[string][]byte // node/name -> data
