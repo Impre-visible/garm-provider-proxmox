@@ -112,7 +112,9 @@ run the install again to print it. GARM logs:
 
 **A VM starts, but the runner never shows up in GitHub.**
 The VM must reach the GARM container on port 9997, and the internet. Check
-the DHCP, the bridge and the VLAN of the runners. GARM deletes a runner that
+the DHCP, the bridge and the VLAN of the runners. A VM with an IPv6 address
+but no IPv4 often means a full DHCP range: see
+[docs/runners.md](docs/runners.md#network). GARM deletes a runner that
 is not ready after 20 minutes. `pct exec <ID> -- garm-cli runner show <name>`
 shows the messages that the VM sent while it started.
 

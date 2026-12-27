@@ -128,6 +128,11 @@ type VM struct {
 	// cluster. This only works when the template disks are on shared
 	// storage.
 	CrossNodeClone bool `toml:"cross_node_clone" json:"cross_node_clone,omitempty" jsonschema:"description=Clone templates to other nodes. Requires the template disks to be on shared storage."`
+	// RandomMAC keeps the random MAC address that Proxmox gives net0 of
+	// every clone. By default, net0 gets a MAC address derived from the
+	// VMID, so that a new runner reuses the DHCP lease of the older runner
+	// that had its VMID.
+	RandomMAC bool `toml:"random_mac" json:"random_mac,omitempty" jsonschema:"description=Keep the random MAC address Proxmox gives each clone. By default net0 gets a MAC address derived from the VMID, so runners reuse DHCP leases."`
 }
 
 // CloudInit holds the settings used to inject the cloud-init user data.
@@ -313,6 +318,10 @@ func (c *Config) validate(root string) error {
 		}
 		if v.VMIDMin > v.VMIDMax {
 			add("vm.vmid_min must not be greater than vm.vmid_max")
+		}
+		// The MAC address derived from the VMID holds its last 24 bits.
+		if !v.RandomMAC && v.VMIDMax-v.VMIDMin >= 1<<24 {
+			add("a range of more than %d VMIDs needs vm.random_mac = true", 1<<24)
 		}
 	}
 	for name, val := range map[string]string{"vm.pool": v.Pool, "vm.storage": v.Storage, "vm.bridge": v.Bridge} {

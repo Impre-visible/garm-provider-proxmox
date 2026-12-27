@@ -52,6 +52,9 @@ bridge = "vmbr0"
 # vlan = 30
 # Clone templates to other cluster nodes (needs shared template storage).
 # cross_node_clone = false
+# net0 of a runner gets a MAC address derived from its VMID, so that runners
+# reuse their DHCP leases. true keeps the random MAC address of each clone.
+# random_mac = false
 
 [cloud_init]
 # "iso": a small NoCloud ISO is built and uploaded through the API.

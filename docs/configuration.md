@@ -47,6 +47,7 @@ system trusts (for example one from Let's Encrypt).
 | `bridge`           | none           | Bridge of the runner network card (`net0`). Empty keeps the template network settings. |
 | `vlan`             | `0`            | VLAN tag of `net0`. `0` means no tag. |
 | `cross_node_clone` | `false`        | Clone a template to another node. Only works when the template disks are on shared storage. Without it, the provider looks for a template with the same name on each node. |
+| `random_mac`       | `false`        | Keep the random MAC address that Proxmox gives each clone. By default, `net0` gets a MAC address derived from the VMID, so that runners reuse their DHCP leases instead of filling the DHCP range: see [The runner VMs](runners.md#network). |
 
 ## `[cloud_init]`: how the runner setup reaches the VM
 
@@ -55,7 +56,7 @@ GitHub Actions runner, registers it with GitHub through GARM, and starts it.
 
 | Key            | Default                 | Description |
 | -------------- | ----------------------- | ----------- |
-| `method`       | `"iso"`                 | `iso`: the provider builds a small NoCloud ISO and uploads it through the API. `snippet`: it writes a snippet file over SSH and attaches it with `cicustom`. |
+| `method`       | `"iso"`                 | `iso`: the provider builds a small NoCloud ISO and uploads it through the API. `snippet`: it writes snippet files over SSH and attaches them with `cicustom`. |
 | `storage`      | `"local"`               | Storage that receives the ISO (content type "ISO image") or the snippet (content type "Snippets"). init creates `garm-cloudinit` for this. |
 | `snippets_dir` | `"/var/lib/vz/snippets"` | Snippet method only: the snippets directory of `storage` on the nodes. |
 

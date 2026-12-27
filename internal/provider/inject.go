@@ -19,20 +19,21 @@ import (
 // isoFileName is the name of the NoCloud ISO of an instance.
 func isoFileName(name string) string { return name + "-cidata.iso" }
 
-// snippetFileNames are the names of the user-data and meta-data snippets
-// of an instance.
-func snippetFileNames(name string) (user, meta string) {
-	return name + "-user-data.yaml", name + "-meta-data.yaml"
+// snippetFileNames are the names of the user-data, meta-data and
+// network-config snippets of an instance.
+func snippetFileNames(name string) (user, meta, network string) {
+	return name + "-user-data.yaml", name + "-meta-data.yaml", name + "-network-config.yaml"
 }
 
 // attachCloudInit stores the cloud-init data of a new VM and returns the
-// config changes that attach it.
-func (p *Provider) attachCloudInit(ctx context.Context, node string, vmid int, name string, cfg *proxmox.VirtualMachineConfig, userData string) (map[string]string, []string, error) {
+// config changes that attach it. mac is the MAC address of net0, "" when
+// unknown: the network config then comes from cloud-init or Proxmox.
+func (p *Provider) attachCloudInit(ctx context.Context, node string, vmid int, name string, cfg *proxmox.VirtualMachineConfig, userData, mac string) (map[string]string, []string, error) {
 	switch p.cfg.CloudInit.Method {
 	case config.CloudInitISO:
-		return p.attachISO(ctx, node, name, cfg, userData)
+		return p.attachISO(ctx, node, name, cfg, userData, mac)
 	case config.CloudInitSnippet:
-		return p.attachSnippet(ctx, node, vmid, name, cfg, userData)
+		return p.attachSnippet(ctx, node, vmid, name, cfg, userData, mac)
 	default:
 		return nil, nil, fmt.Errorf("unknown cloud-init method %q", p.cfg.CloudInit.Method)
 	}
@@ -41,12 +42,16 @@ func (p *Provider) attachCloudInit(ctx context.Context, node string, vmid int, n
 // attachISO uploads a NoCloud ISO and attaches it as a CD-ROM. The
 // Proxmox cloud-init drives of the template are removed so that the guest
 // sees a single NoCloud source.
-func (p *Provider) attachISO(ctx context.Context, node, name string, cfg *proxmox.VirtualMachineConfig, userData string) (map[string]string, []string, error) {
+func (p *Provider) attachISO(ctx context.Context, node, name string, cfg *proxmox.VirtualMachineConfig, userData, mac string) (map[string]string, []string, error) {
 	file := isoFileName(name)
 	if !cloudinit.ValidFileName(file) {
 		return nil, nil, fmt.Errorf("invalid ISO file name %q", file)
 	}
-	iso, err := cloudinit.NoCloudISO(userData, cloudinit.MetaData(name, name), "")
+	network := ""
+	if mac != "" {
+		network = networkConfig(mac)
+	}
+	iso, err := cloudinit.NoCloudISO(userData, cloudinit.MetaData(name, name), network)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -84,13 +89,13 @@ func (p *Provider) attachISO(ctx context.Context, node, name string, cfg *proxmo
 	return set, del, nil
 }
 
-// attachSnippet writes the user-data and meta-data snippets over SSH and
-// points the Proxmox cloud-init drive at them with cicustom.
-func (p *Provider) attachSnippet(ctx context.Context, node string, vmid int, name string, cfg *proxmox.VirtualMachineConfig, userData string) (map[string]string, []string, error) {
+// attachSnippet writes the user-data, meta-data and network-config snippets
+// over SSH and points the Proxmox cloud-init drive at them with cicustom.
+func (p *Provider) attachSnippet(ctx context.Context, node string, vmid int, name string, cfg *proxmox.VirtualMachineConfig, userData, mac string) (map[string]string, []string, error) {
 	if p.snippets == nil {
 		return nil, nil, errors.New("the snippet method needs [cloud_init.ssh] settings")
 	}
-	userFile, metaFile := snippetFileNames(name)
+	userFile, metaFile, networkFile := snippetFileNames(name)
 	if err := p.snippets.Write(ctx, node, userFile, []byte(userData)); err != nil {
 		return nil, nil, err
 	}
@@ -98,9 +103,17 @@ func (p *Provider) attachSnippet(ctx context.Context, node string, vmid int, nam
 		return nil, nil, err
 	}
 	storage := p.cfg.CloudInit.Storage
-	set := map[string]string{
-		"cicustom": fmt.Sprintf("user=%s:snippets/%s,meta=%s:snippets/%s", storage, userFile, storage, metaFile),
+	cicustom := fmt.Sprintf("user=%s:snippets/%s,meta=%s:snippets/%s", storage, userFile, storage, metaFile)
+	// A template with an ipconfig0 keeps the network config that Proxmox
+	// writes from it.
+	_, hasIPConfig := cfg.IPConfigs["ipconfig0"]
+	if !hasIPConfig && mac != "" {
+		if err := p.snippets.Write(ctx, node, networkFile, []byte(networkConfig(mac))); err != nil {
+			return nil, nil, err
+		}
+		cicustom += fmt.Sprintf(",network=%s:snippets/%s", storage, networkFile)
 	}
+	set := map[string]string{"cicustom": cicustom}
 	hasDrive := false
 	for _, v := range cfg.MergeDisks() {
 		if isCloudInitDrive(v) {
@@ -125,8 +138,8 @@ func (p *Provider) attachSnippet(ctx context.Context, node string, vmid int, nam
 		set[slot] = diskStorage + ":cloudinit"
 	}
 	// Without an ipconfig, Proxmox writes a network config with no address
-	// for the interface. Ask for DHCP unless the template sets something.
-	if _, ok := cfg.IPConfigs["ipconfig0"]; !ok {
+	// for the interface. Ask for DHCP when there is no network snippet.
+	if !hasIPConfig && mac == "" {
 		set["ipconfig0"] = "ip=dhcp"
 	}
 	return set, nil, nil
@@ -145,17 +158,16 @@ func cloudInitArtifacts(cfg *proxmox.VirtualMachineConfig, name string) (isos []
 			isos = append(isos, vol)
 		}
 	}
-	userFile, metaFile := snippetFileNames(name)
+	userFile, metaFile, networkFile := snippetFileNames(name)
 	for _, part := range strings.Split(cfg.CICustom, ",") {
 		_, vol, ok := strings.Cut(part, "=")
 		if !ok {
 			continue
 		}
-		if strings.HasSuffix(vol, ":snippets/"+userFile) {
-			snippets = append(snippets, userFile)
-		}
-		if strings.HasSuffix(vol, ":snippets/"+metaFile) {
-			snippets = append(snippets, metaFile)
+		for _, f := range []string{userFile, metaFile, networkFile} {
+			if strings.HasSuffix(vol, ":snippets/"+f) {
+				snippets = append(snippets, f)
+			}
 		}
 	}
 	return isos, snippets
@@ -192,8 +204,8 @@ func (p *Provider) destroy(ctx context.Context, node string, vmid int, name stri
 	case config.CloudInitISO:
 		isos = appendUnique(isos, fmt.Sprintf("%s:iso/%s", p.cfg.CloudInit.Storage, isoFileName(name)))
 	case config.CloudInitSnippet:
-		u, m := snippetFileNames(name)
-		snippets = appendUnique(appendUnique(snippets, u), m)
+		u, m, n := snippetFileNames(name)
+		snippets = appendUnique(appendUnique(appendUnique(snippets, u), m), n)
 	}
 
 	var errs []error

@@ -106,6 +106,7 @@ type Server struct {
 	volumes map[string][]byte // volid -> content
 	tasks   map[string]string // upid -> exit status
 	upidSeq atomic.Int64
+	macSeq  atomic.Int64
 	log     []string
 	access  accessState
 
@@ -473,6 +474,12 @@ func (s *Server) vm(w http.ResponseWriter, r *http.Request, node string, vmid in
 			writeErr(w, http.StatusInternalServerError, fmt.Sprintf("VM is locked (%s)", vm.Lock))
 			return
 		}
+		for k, v := range params {
+			if mac := netMAC(v); netKeyRe.MatchString(k) && mac != "" && !unicastMACRe.MatchString(mac) {
+				writeErr(w, http.StatusBadRequest, fmt.Sprintf("%s: invalid format - value does not look like a valid unicast MAC address", k))
+				return
+			}
+		}
 		for _, k := range strings.Split(params["delete"], ",") {
 			if k != "" {
 				delete(vm.Config, strings.TrimSpace(k))
@@ -611,6 +618,11 @@ func (s *Server) clone(w http.ResponseWriter, r *http.Request, src *VM) {
 		}
 		if isDiskKey(k) && !strings.Contains(v, "media=cdrom") {
 			v = cloneDisk(v, src.VMID, newID, params["storage"], full)
+		}
+		if netKeyRe.MatchString(k) {
+			// Proxmox gives every clone new MAC addresses.
+			n := s.macSeq.Add(1) & 0xFFFFFF
+			v = setNetMAC(v, fmt.Sprintf("BC:24:11:%02X:%02X:%02X", n>>16, n>>8&0xFF, n&0xFF))
 		}
 		cfg[k] = v
 	}
@@ -798,6 +810,39 @@ var linkedCloneTypes = map[string]bool{
 var diskKeyRe = regexp.MustCompile(`^(ide|sata|scsi|virtio|efidisk|tpmstate)\d+$`)
 
 func isDiskKey(k string) bool { return diskKeyRe.MatchString(k) }
+
+// netKeyRe matches the keys of network devices.
+var netKeyRe = regexp.MustCompile(`^net\d+$`)
+
+// unicastMACRe is the MAC address check of pve-common: the I/G bit must not
+// be set.
+var unicastMACRe = regexp.MustCompile(`(?i)^[0-9a-f][02468ace](:[0-9a-f]{2}){5}$`)
+
+// netMAC returns the MAC address of a network device option such as
+// "virtio=BC:24:11:00:00:01,bridge=vmbr0", or "".
+func netMAC(v string) string {
+	first, _, _ := strings.Cut(v, ",")
+	if _, mac, ok := strings.Cut(first, "="); ok && strings.Count(mac, ":") == 5 {
+		return mac
+	}
+	for _, part := range strings.Split(v, ",") {
+		if mac, ok := strings.CutPrefix(part, "macaddr="); ok {
+			return mac
+		}
+	}
+	return ""
+}
+
+// setNetMAC replaces the MAC address of a network device option.
+func setNetMAC(v, mac string) string {
+	first, rest, hasRest := strings.Cut(v, ",")
+	model, _, _ := strings.Cut(first, "=")
+	v = model + "=" + mac
+	if hasRest {
+		v += "," + rest
+	}
+	return v
+}
 
 // cloneDisk rewrites a disk option for the clone, for example
 // "VM-Thin:base-9000-disk-0,size=3G" to

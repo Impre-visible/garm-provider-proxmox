@@ -39,6 +39,30 @@ browsers. Install them in the workflow:
 Each VM starts empty: nothing stays from one job to the next. Use
 `actions/cache` for downloads and build outputs.
 
+## Network
+
+Each runner gets its address by DHCP on `net0`. Proxmox gives every clone
+a new random MAC address. Before 2026.12.4, each job therefore looked like
+a new device to the DHCP server and kept an address until its lease
+expired: a busy pool could fill the DHCP range of a home router in a few
+hours. New runners then had no IPv4 address, only IPv6, and their jobs
+failed.
+
+Now `net0` gets a MAC address derived from the VMID (`02:xx:xx:` followed
+by the VMID), and the runner sends that MAC address as its DHCP client ID.
+A new runner gets the address of the older runner that had its VMID, so
+the runners never hold more addresses than there are VMIDs in the range:
+100 for 7000-7099. The DHCP range must have room for that many addresses
+on top of your other devices.
+
+- Addresses taken by older runners come back when their lease expires
+  (often after 12 or 24 hours). Until then, you can widen the DHCP range
+  in your router.
+- To keep the random MAC addresses of Proxmox, for example because your
+  network filters MAC addresses, set `random_mac = true` in `[vm]`.
+- A template with its own `ipconfig0` keeps the network settings that
+  Proxmox writes from it (snippet method only).
+
 ## Adding packages to every runner
 
 Two ways, for packages from the Debian or Ubuntu archive:

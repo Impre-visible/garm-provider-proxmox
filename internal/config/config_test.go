@@ -86,6 +86,7 @@ func TestValidationErrors(t *testing.T) {
 		"range too low":    {`vmid_min = 7000`, `vmid_min = 50`, "must be between 100"},
 		"bad clone mode":   {`vmid_max = 7099`, "vmid_max = 7099\nclone_mode = \"copy\"", "clone_mode"},
 		"vlan no bridge":   {`vmid_max = 7099`, "vmid_max = 7099\nvlan = 10", "vm.vlan requires vm.bridge"},
+		"huge range":       {`vmid_max = 7099`, "vmid_max = 20000000", "needs vm.random_mac = true"},
 		"unknown key":      {`vmid_max = 7099`, "vmid_max = 7099\nbridgee = \"vmbr0\"", "unknown config keys: vm.bridgee"},
 		"snippet no ssh":   {`vmid_max = 7099`, "vmid_max = 7099\n[cloud_init]\nmethod = \"snippet\"", "private_key_file is required"},
 		"bad method":       {`vmid_max = 7099`, "vmid_max = 7099\n[cloud_init]\nmethod = \"floppy\"", "cloud_init.method"},
@@ -108,6 +109,13 @@ func TestValidationErrors(t *testing.T) {
 				t.Fatal("the error leaks the token secret")
 			}
 		})
+	}
+}
+
+func TestHugeRangeWithRandomMAC(t *testing.T) {
+	doc := strings.Replace(minimal, `vmid_max = 7099`, "vmid_max = 20000000\nrandom_mac = true", 1)
+	if _, err := Parse([]byte(doc)); err != nil {
+		t.Fatal(err)
 	}
 }
 

@@ -190,7 +190,7 @@ func TestCreateInstanceISO(t *testing.T) {
 		"tags":   "garm;garm-ctrl-" + controllerID + ";garm-pool-" + poolID,
 		"cores":  "2",
 		"memory": "4096",
-		"net0":   "virtio=BC:24:11:AA:BB:CC,bridge=vmbr0,firewall=1",
+		"net0":   "virtio=" + stableMAC(controllerID, testAPIURL, vm.VMID) + ",bridge=vmbr0,firewall=1",
 		"ide2":   "local:iso/garm-abc123-cidata.iso,media=cdrom",
 		"scsi0":  fmt.Sprintf("VM-Thin:base-9000-disk-0/vm-%d-disk-0,size=20G", vm.VMID),
 	}
@@ -221,6 +221,11 @@ func TestCreateInstanceISO(t *testing.T) {
 	if !strings.Contains(string(md), "local-hostname: garm-abc123") {
 		t.Errorf("unexpected meta-data: %s", md)
 	}
+	nc, err := cloudinit.ReadISOFile(iso, "network-config")
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkNetworkConfig(t, nc, stableMAC(controllerID, testAPIURL, vm.VMID))
 
 	got, err := p.GetInstance(ctx, "garm-abc123")
 	if err != nil || got.Status != commonParams.InstanceRunning {
@@ -633,13 +638,14 @@ known_hosts_file = "/etc/garm/known_hosts"
 		t.Fatalf("fault %s", inst.ProviderFault)
 	}
 	vm, _ := e.vmNamed("garm-snip")
-	want := "user=local:snippets/garm-snip-user-data.yaml,meta=local:snippets/garm-snip-meta-data.yaml"
+	want := "user=local:snippets/garm-snip-user-data.yaml,meta=local:snippets/garm-snip-meta-data.yaml,network=local:snippets/garm-snip-network-config.yaml"
 	if vm.Config["cicustom"] != want {
 		t.Fatalf("cicustom = %q", vm.Config["cicustom"])
 	}
-	if vm.Config["ipconfig0"] != "ip=dhcp" {
-		t.Fatalf("ipconfig0 = %q", vm.Config["ipconfig0"])
+	if _, ok := vm.Config["ipconfig0"]; ok {
+		t.Fatalf("ipconfig0 = %q, want none with a network snippet", vm.Config["ipconfig0"])
 	}
+	checkNetworkConfig(t, store.files["pve1/garm-snip-network-config.yaml"], netMAC(vm.Config["net0"]))
 	if !strings.Contains(vm.Config["ide2"], "cloudinit") {
 		t.Fatalf("the cloud-init drive was removed: %q", vm.Config["ide2"])
 	}

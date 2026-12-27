@@ -387,6 +387,26 @@ func (p *Provider) cleanupFailedClone(ctx context.Context, node string, vmid int
 	}
 }
 
+// net0 returns the new value of net0 and its MAC address ("" when Proxmox
+// has yet to pick one).
+func (p *Provider) net0(current string, vmid int, hw hardware) (string, string) {
+	v := current
+	if n := netConfig(current, hw.Bridge, hw.VLAN, hw.Bridge != ""); n != "" {
+		v = n
+	}
+	if v == "" {
+		return "", ""
+	}
+	if !p.cfg.VM.RandomMAC {
+		url, err := config.NormalizeAPIURL(p.cfg.Proxmox.APIURL)
+		if err != nil {
+			url = p.cfg.Proxmox.APIURL
+		}
+		v = withMAC(v, stableMAC(p.controllerID, url, vmid))
+	}
+	return v, netMAC(v)
+}
+
 // configureAndStart sets the tags, hardware and cloud-init data of a fresh
 // clone, then starts it.
 func (p *Provider) configureAndStart(ctx context.Context, node string, vmid int, name, poolID string, hw hardware, userData string) error {
@@ -405,11 +425,12 @@ func (p *Provider) configureAndStart(ctx context.Context, node string, vmid int,
 	if hw.MemoryMB > 0 {
 		set["memory"] = strconv.Itoa(hw.MemoryMB)
 	}
-	if v := netConfig(cfg.Nets["net0"], hw.Bridge, hw.VLAN, hw.Bridge != ""); v != "" {
-		set["net0"] = v
+	net0, mac := p.net0(cfg.Nets["net0"], vmid, hw)
+	if net0 != cfg.Nets["net0"] {
+		set["net0"] = net0
 	}
 
-	ciSet, ciDel, err := p.attachCloudInit(ctx, node, vmid, name, cfg, userData)
+	ciSet, ciDel, err := p.attachCloudInit(ctx, node, vmid, name, cfg, userData, mac)
 	if err != nil {
 		return err
 	}
